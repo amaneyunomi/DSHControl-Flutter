@@ -230,7 +230,6 @@ Future<void> _applyWindowSetup({required bool autoStart}) async {
   await windowManager.setSize(_fitToScreen(_initialSize));
   await windowManager.setMinimumSize(_minimumSize);
   await windowManager.setAlignment(Alignment.center);
-  await windowManager.setTitle(_windowTitle);
   if (autoStart) {
     await windowManager.hide();
   } else {

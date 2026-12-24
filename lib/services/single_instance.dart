@@ -23,10 +23,10 @@ class SingleInstance {
           IntPtr Function(Pointer<Void>, Int32, Int32, Pointer<Utf16>),
           int Function(Pointer<Void>, int, int, Pointer<Utf16>)>('CreateEventW');
 
-  static final int Function(int, int, int, Pointer<Utf16>) _openEvent =
+  static final int Function(int, int, Pointer<Utf16>) _openEvent =
       _kernel32.lookupFunction<
-          IntPtr Function(Uint32, Int32, Uint32, Pointer<Utf16>),
-          int Function(int, int, int, Pointer<Utf16>)>('OpenEventW');
+          IntPtr Function(Uint32, Int32, Pointer<Utf16>),
+          int Function(int, int, Pointer<Utf16>)>('OpenEventW');
 
   static final int Function(int) _setEvent = _kernel32
       .lookupFunction<Int32 Function(IntPtr), int Function(int)>('SetEvent');
@@ -57,10 +57,14 @@ class SingleInstance {
   /// already owns the mutex (in that case [signalExistingInstance] is called).
   static Future<SingleInstance> acquire() async {
     final SingleInstance instance = SingleInstance._();
+    // Resolve GetLastError before CreateMutexW: the lazy lookupFunction
+    // resolution itself calls into kernel32 and resets the thread's last-error
+    // value, which would hide ERROR_ALREADY_EXISTS from the check below.
+    final int Function() getLastError = _getLastError;
     final Pointer<Utf16> name = mutexName.toNativeUtf16();
     try {
       instance._mutex = _createMutex(nullptr, 1, name);
-      if (instance._mutex != 0 && _getLastError() == _errorAlreadyExists) {
+      if (instance._mutex != 0 && getLastError() == _errorAlreadyExists) {
         _closeHandle(instance._mutex);
         instance._mutex = 0;
         await signalExistingInstance();
@@ -87,7 +91,7 @@ class SingleInstance {
       final Pointer<Utf16> name = activateEventName.toNativeUtf16();
       int handle = 0;
       try {
-        handle = _openEvent(_eventModifyState, 0, 0, name);
+        handle = _openEvent(_eventModifyState, 0, name);
       } finally {
         calloc.free(name);
       }
