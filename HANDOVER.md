@@ -9,14 +9,14 @@
 
 ## 0. 一句话现状与接手第一件事
 
-这是一个**功能已基本对齐 C# WinForms 原版、已在真机/虚拟机做过一轮端到端验证、但仍有大量改动未提交 git** 的 Flutter Windows 桌面项目。
+这是一个**功能已对齐 C# WinForms 原版、已完成 P0/P1/P2（含控制台新布局、托盘右键、配置导入导出、隔离目录一键部署 + dshmarket、双进程单实例集成测试与最小窗口对话框防溢出修复）并推送至 `origin/main`** 的 Flutter Windows 桌面项目。
 
-**接手后请按顺序先做这 3 件事：**
-
-1. `cd E:\project\dsh-control-flutter && git status && git diff --stat`：当前 `main` 分支 HEAD 仍停在 `6d06d60 Initial commit`（与 `origin/main` 一致），工作区有 **15 个已跟踪文件被修改（约 +1464 / -291 行）+ 1 个未跟踪测试文件 + 未跟踪的 `HANDOVER.md` 和 `tool/rdp/`**。这些改动包含了配置迁移勾选、部署增强、UI 调整和本轮 bug 修复，**尚未 commit、尚未 push**。请先审阅 diff 并提交推送，避免后续工作丢失或基线混乱。
-2. 跑一遍基线确认环境正常：`flutter analyze`（当前 0 issues）、`flutter test`（当前 **68 个测试全部通过**）、`flutter build windows --release`（约 24 秒）。
-3. **明确测试分工（重要）**：宿主机（开发机 `E:\project\dsh-control-flutter`）只负责改代码、`flutter analyze` / `flutter test` 和编译 Release；**后续所有真机/端到端/UI 测试都在测试虚拟机 `172.18.10.2` 内运行**，不要在本机跑被测 Release 程序做测试。连接信息、免密凭据、文件传输和自动化部署流程见 **第 7 节**，RDP 点击脚本见 **第 8 节**。
-4. 阅读本文第 4 节「核心机制与踩坑记录」和第 7 节「测试环境、虚拟机连接信息与运行安全边界」，尤其是**中文标题必须用原生 C++ 设置、本机 `127.0.0.1:3080` 是宿主自己的 DSH 服务、绝不要在宿主机乱杀 `node.exe`**这几条。
+当前基线（2026-12-24 后续更新）：
+- `flutter analyze`：**0 issues**
+- `flutter test`：**72 个测试全部通过**（14 个测试文件，含仅 Windows 运行的 `SingleInstance` 双进程集成测试）
+- `flutter build windows --release`：已编译并同步到测试 VM `C:\dsh-test`
+- **测试分工（重要）**：宿主机（开发机 `E:\project\dsh-control-flutter`）只负责改代码、`flutter analyze` / `flutter test` 和编译 Release；**所有真机/端到端/UI 测试都在测试虚拟机 `172.18.10.2` 内运行**，不要在本机跑被测 Release 程序做测试。连接信息、免密凭据、文件传输和自动化部署流程见 **第 7 节**，RDP 点击脚本见 **第 8 节**。
+- 阅读本文第 4 节「核心机制与踩坑记录」和第 7 节「测试环境、虚拟机连接信息与运行安全边界」，尤其是**中文标题必须用原生 C++ 设置、本机 `127.0.0.1:3080` 是宿主自己的 DSH 服务、绝不要在宿主机乱杀 `node.exe`**这几条。
 
 ---
 
@@ -99,7 +99,7 @@ lib/
     tray.dart                     TrayHost：init/applyState/updateMenu/destroy，双击托盘图标回调显示窗口
     theme.dart / widgets.dart     DshPalette（dark/light ThemeExtension）、DshTheme 尺寸常量、自绘按钮/复选框组件
     log_panel.dart / status_badge.dart / format.dart
-test/                             13 个测试文件（共 68 个用例）
+test/                             14 个测试文件（共 72 个用例，含仅 Windows 的双进程 SingleInstance 测试）
 windows/runner/                   C++ Win32 壳：main.cpp、flutter_window.cpp、win32_window.cpp、CMakeLists.txt
 tool/rdp/                         本次整理入库的 RDP 自动化测试脚本（原散落于被 gitignore 的 build/rdp/）
 ```
@@ -120,24 +120,14 @@ tool/rdp/                         本次整理入库的 RDP 自动化测试脚�
 - 默认路径：`p.join(p.dirname(Platform.resolvedExecutable), 'dsh-control.json')`——即 **exe 所在目录**，不是当前工作目录（`dsh_config.dart:36-37`）。可用命令行 `--config <路径>` 覆盖。
 - 兼容解析：读键名不区分大小写；自动剥离 `//`、`/* */` 注释和 JSON 尾逗号（`_stripJsonComments`，`dsh_config.dart:159-202`）。
 
-### 3.2 当前「控制台」（仪表盘）页面结构与重复入口
+### 3.2 当前「控制台」（仪表盘）页面结构
 
-> 后续布局调整计划已单独写在仓库根目录 **`plan.md`**，改动前先读它。本节记录改动前的现状。
+已按 `plan.md` 完成布局调整（提交 `75eb87a`）：
 
-`_DashboardPage`（`lib/ui/main_form.dart:311-332`）目前是 `SingleChildScrollView`，自上而下三块：
-
-1. `_HeaderCard`（336-437）：左侧依次是徽章/标题/工作目录 `DshPill` 组成的 `Wrap`、大字 `服务地址：...`、底部行 `工作目录：... | 进程 PID：...`；右侧只有一个 `DshPrimaryButton`：停止态显示「开启 DSH」，其余状态显示「关闭 DSH」。
-2. `_StatRow`（440-501）：4 个等宽 `DshStatTile`——运行状态、服务端口、日志行数（`model.lines.length`，含已清空占位提示）、开机自启。
-3. `_ActionsGrid`（505-571）+ `_GroupCard`（574-595，**`_GroupCard` 仅被 `_ActionsGrid` 使用**）：
-   - 左卡 `caption: '工作目录'`：只有一个按钮「在资源管理器中打开」。
-   - 右卡 `caption: '服务'`：四个按钮「重启 DSH」「打开页面」「隐藏到托盘」「退出并关闭 DSH」。
-
-**重复/备用的功能入口（删仪表盘卡片时功能不会丢，核对用）**：
-
-- 「隐藏到托盘」和「退出并关闭 DSH」：在「设置」页「窗口」卡片完整保留（`main_form.dart:833-846`）；窗口右上角 X 按钮同样触发 `hideToTray`；退出在托盘菜单也有。
-- 「在资源管理器中打开」（工作目录）：「DSH管理」页工作目录卡片（`main_form.dart:641-648`）有同名按钮，「设置」页「路径」卡片的工作目录行（780-788）点击也可打开，托盘菜单也有对应项。
-- 「打开页面」：外部 DSH（`DshState.external`）时，页面顶部横幅 `DshBanner`（`main_form.dart:98-106`）自带一个「打开页面」按钮——若右上角再加「打开页面」，external 状态下屏幕上会同时存在两个「打开页面」文本（widget 测试断言 `findsOneWidget` 时要注意区分状态）。
-- 托盘菜单项（`TrayMenuState`，`main_form_model.dart:205-220`）：有启动/停止/重启、开机自启、打开/更改工作目录、导出/导入、一键部署、退出等命令，**没有「打开页面」菜单项**。
+- `_DashboardPage` 已移除外层 `SingleChildScrollView`，内容固定在可视区顶部自上而下排列，无滚动条；
+- `_HeaderCard` 左侧保留徽章、标题、工作目录胶囊 `DshPill`、服务地址及 `工作目录 | 进程 PID` 概览文字；右侧统一横排放置 3 个控制按钮：**「开启 DSH / 关闭 DSH」**（沿用 `DshPrimaryButton` 与「关闭 DSH」文案）、**「重启 DSH」**、**「打开页面」**；
+- 底部原 `_ActionsGrid` / `_GroupCard`（「工作目录」与「服务」卡片）已删除；相关备用入口保留在「DSH管理」页（「更改工作目录…」「在资源管理器中打开」）、「设置」页（「路径」点击打开工作目录、「窗口」的「隐藏到托盘」「退出并关闭 DSH」）及托盘右键菜单。
+- `DshState.external` 态下顶部横幅 `DshBanner` 与右上角控制组会各有一个「打开页面」按钮（测试时注意区分状态）。
 
 ---
 
@@ -186,9 +176,15 @@ tool/rdp/                         本次整理入库的 RDP 自动化测试脚�
 - DSH 最新版本号查询固定打官方 registry：`https://registry.npmjs.org/@deepseek-ai%2Fdsh/latest`（`dsh_deployer.dart:561`），**不走 npmmirror 镜像**——国内网络如果访问不了官方 npm registry，部署会在查版本这一步失败；插件安装（`dshmarket` 或导入时按包名装插件）同样走本机 DSH/npm 环境配置。
 - 部署根目录默认 `%LOCALAPPDATA%\DshControl\runtime`，环境变量 `DSH_CONTROL_RUNTIME_ROOT` 可改到测试目录，避免覆盖现有可用运行时。
 
-### 4.6 单元测试测不到的 FFI 签名问题
+### 4.6 托盘右键菜单触发器（已修复）
 
-`OpenEventW` 这种原生 FFI 参数个数写错，`flutter analyze` 和 `flutter test`（68 个全过）都不会报错，只在真实 Windows 运行特定分支时暴露。**凡是改过 `job_object.dart`、`single_instance.dart`、`native_dialogs.dart`、`autostart.dart` 的原生调用签名，必须真机/VM 冒烟一次**，别只看单测绿。
+- **症状**：Windows 上右键点击托盘图标不弹出菜单。
+- **根因**：`tray_manager 0.8.3` 的 legacy `setContextMenu` 仅在 Linux 上设置了 `ContextMenuTrigger.rightClicked`，而 Windows 上 `nativeapi.TrayIcon` 默认触发器为 `none`。
+- **当前实现**：在 `lib/ui/tray.dart` 初始化监听时显式调用 `icon.setContextMenuTrigger(native.ContextMenuTrigger.rightClicked)`。
+
+### 4.7 单元测试测不到的 FFI 签名问题
+
+`OpenEventW` 这种原生 FFI 参数个数写错，静态分析和纯 mock 单测都不会报错。现已补充 `test/single_instance_test.dart`（`testOn: 'windows'`，真实启动两个 Dart 进程通过唯一名称验证互斥量、`GetLastError`、`OpenEventW`、`SetEvent`、`WaitForSingleObject` 跨进程送达）。**凡是改过 `job_object.dart`、`native_dialogs.dart`、`autostart.dart` 的原生调用签名，仍需真机/VM 冒烟一次**。
 
 ---
 
@@ -213,17 +209,18 @@ tool/rdp/                         本次整理入库的 RDP 自动化测试脚�
 | 主题：深色 / 浅色 / 跟随系统 | ✅ 三档切换即时生效 |
 | 开机自启勾选/取消 | ✅ 注册表 `HKCU\...\Run` 的 `DshControl = "...\dsh_control_flutter.exe" --autostart` 正确写入和删除 |
 | 更改工作目录 / 在资源管理器中打开 | ✅ 分别弹出 Win32 Browse For Folder 和打开资源管理器对应目录 |
-| 一键部署 DSH / 导出配置 / 导入配置 | ⚠️ 对话框均正常弹出（含勾选项、Win32 原生保存/打开框，默认文件名 `dsh-config-web-yyyyMMdd-HHmmss.zip`），但**未执行真实下载安装和 zip 落盘导入** |
+| 一键部署 DSH / 导出配置 / 导入配置 | ✅ 已在 VM 隔离目录完成全链路实测（导出排除 `.env`/`.credentials.yaml`、子集导入恢复 3 项且保留未勾选 `dsh-control.json` 并生成 `pre-import` 备份；隔离目录自动下载 Node `v26.15.1`、安装 DSH `0.3.0-rc.4`、`pnpm` `v12.30.1` 和 `dshmarket` `1.88.8`） |
+| 托盘右键菜单（启用/禁用状态及启动/重启/关闭/退出命令） | ✅ 修复 `ContextMenuTrigger.rightClicked` 后已在 VM 实测通过 |
+| 仪表盘置顶新布局 & `DshGhostButton` 禁用态边框淡化 | ✅ 已在 VM 截图核验通过 |
+| 导入摘要文案（未勾选 `dsh-control.json`）& 插件安装失败去重提示 & `960×660` 选项对话框可滚动 | ✅ 已修复并通过单测（72/72）与最新 Release 编译 |
 
 ---
 
-## 6. 未完成与未验证清单（后续工作重点候选）
+## 6. 剩余说明与后续关注项
 
-1. **配置导入/导出端到端未真跑**：`ConfigTransfer` 的 zip 生成、`inspect`、`import`、插件按包名自动安装虽然有较充分单测（`test/config_transfer_test.dart` 扩了 300+ 行），但没在 VM 上做「导出 → 改配置 → 导入还原」全链路验收。
-2. **一键部署 & 安装 dshmarket 未做全新机实测**：只点了对话框没点「开始部署」。部署逻辑要联网拉 Node 发行版和 npm 包，建议用临时环境变量 `DSH_CONTROL_RUNTIME_ROOT` 指向空目录做一次干净安装验收，避免弄坏现有可用 runtime。
-3. **托盘右键菜单未验证到**：自动化右击收在托盘溢出面板里的图标时，点击经常穿透到后面的 Chrome 页面弹出浏览器右键菜单，所以**「托盘右键菜单各项命令（启动/停止/部署/退出等）」还没实机点过**（菜单构建代码在 `lib/ui/tray.dart` + `MainFormModel.handleTrayCommand`）。托盘左键双击已验证可用。
-4. **被 `taskkill /f` 强杀后托盘留幽灵图标**：这是 Windows 资源管理器自身行为（进程没机会 `NIM_DELETE`），正常点「退出」不会残留，无需当 bug 修，测试时别看花眼。
-5. **未提交代码未推送远端**：见第 0 节，优先级最高。
+1. **被 `taskkill /f` 强杀后托盘留幽灵图标**：这是 Windows 资源管理器自身行为（进程没机会 `NIM_DELETE`），正常点「退出」不会残留，测试时别看花眼。
+2. **后续改动仍遵循第 7 节安全边界**：不在宿主机启动 Release 实例做测试，不杀宿主机 `node.exe`。
+3. **可选后续优化**：在 VM 中再做一次真实 `plugins.json` 含不存在包名的导入失败提示实测；如后续升级 `window_manager` / `tray_manager` 到原生 API，重点回归中文标题与托盘菜单。
 
 ---
 
@@ -352,18 +349,18 @@ desktopheight:i:800
 
 ---
 
-## 9. 建议下一步路线图（按优先级）
+## 9. 路线图状态（截至 2026-12-24）
 
-- **P0 — 代码入库**：审阅 `git diff`（区分早期未提交的配置迁移/UI 工作与本轮 bugfix），更新/核实 `README.md`，提交并 push 到 `origin/main`。同时把 `pubspec.yaml` 里的 `description: "A new Flutter project."` 改成正式描述。
-  另有已写好的仪表盘布局调整实施计划 `plan.md`（仪表盘元素置顶不滚动、去掉「工作目录」板块、服务控制三按钮统一到右上角），若用户安排先做这项，按计划执行并在 VM 内验证布局截图。
-- **P1 — 补齐真机 E2E 缺口（全部在 VM `172.18.10.2` 内执行，连接与部署见第 7 节）**：
-  1. 托盘右键菜单及其全部菜单项（建议顺便检查 `lib/ui/tray.dart` 的菜单项 ID 与 `TrayCommand` 映射是否一一对应）。
-  2. 配置导出 → 勾选子集导入 → 校验 `dsh-control.json` / profile 文件恢复 / 备份目录生成。
-  3. 干净目录一键部署（设 `DSH_CONTROL_RUNTIME_ROOT` 到隔离目录）+ 安装 `dshmarket`。
-- **P2 — 测试与健壮性**：
-  - 给 `SingleInstance` 补一个仅 Windows 运行的集成测试（起两个进程验证激活事件确实能送达），防止 FFI 签名类回归。
-  - 配置导入时若插件 npm 安装失败的日志可读性与用户提示核对。
-  - 检查窗口最小尺寸（`_minimumSize = 960x660`）下各页面（尤其 `DSH管理`、`设置` 卡片较多时）是否有滚动溢出——`设置` 页底部的「关于」卡片在 1080x800 初始窗口下需要往下滚动才能看全（如果这符合设计则保留，之前实测是能正常滚到的）。
+- **P0 — 代码入库与控制台新布局**：✅ 已完成并推送（基线整理、`pubspec.yaml` 描述更新、`plan.md` 控制台置顶布局与右上角控制按钮组）。
+- **P1 — VM 端到端缺口补齐**：✅ 已全部完成：
+  1. 托盘右键菜单修复（`ContextMenuTrigger.rightClicked`）并验证启动/重启/关闭/退出命令及状态联动。
+  2. 隔离沙盒配置导出 → 篡改 → 取消勾选 `dsh-control.json` 子集导入 → 校验恢复与备份，并修复 `lib/ui/format.dart` 导入摘要文案。
+  3. 隔离目录（`DSH_CONTROL_RUNTIME_ROOT`）一键部署 Node/DSH/pnpm + 安装 `dshmarket` 实测通过。
+- **P2 — 测试与健壮性**：✅ 已完成核心项：
+  - 新增 `test/single_instance_test.dart`（仅 Windows 运行的双进程激活集成测试）。
+  - 审计并修复配置导入插件失败的日志重复与原始异常前缀（`dsh_deployer.dart` `_formatPluginError`、`main_form_model.dart` warnings 去重 + 弹窗列出失败包名与警告图标）。
+  - 补充 `960×660` 最小窗口下三类选项对话框多条目 + 错误提示测试，捕获并修复 `ExportOptionsDialog` 底部 22px 溢出（`_OptionDialogFrame` 内容区改为可滚动）。
+  - 后续如需要，可进一步补充：VM 中造一个不存在的 npm 插件包实测导入失败弹窗、或把 `window_manager`/`tray_manager` legacy 调用迁移到新版 API（注意中文标题和托盘触发器回归）。
 
 ---
 
