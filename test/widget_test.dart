@@ -20,6 +20,15 @@ class _NoDialogs implements DialogHost {
   Future<ConfigExportOptions?> showExportOptions({
     required String profile,
     required String dshHome,
+    required List<ConfigMigrationItem> items,
+  }) async {
+    return null;
+  }
+
+  @override
+  Future<ConfigImportOptions?> showImportOptions({
+    required ConfigImportPlan plan,
+    required String targetHome,
   }) async {
     return null;
   }
@@ -95,7 +104,7 @@ void main() {
     expect(find.text('已停止'), findsNWidgets(3));
 
     // The sidebar has four items in the required order.
-    expect(_sidebarLabels(tester), <String>['控制台', '一键部署', '运行日志', '设置']);
+    expect(_sidebarLabels(tester), <String>['控制台', 'DSH管理', '运行日志', '设置']);
 
     // Header card.
     expect(find.text('服务地址：'), findsOneWidget);
@@ -118,7 +127,6 @@ void main() {
     // Every action that stayed on the dashboard.
     expect(find.text('工作目录'), findsOneWidget);
     expect(find.text('服务'), findsOneWidget);
-    expect(find.text('更改工作目录…'), findsOneWidget);
     expect(find.text('在资源管理器中打开'), findsOneWidget);
     expect(find.text('开启 DSH'), findsOneWidget);
     expect(find.text('关闭 DSH'), findsNothing);
@@ -133,10 +141,12 @@ void main() {
     expect(find.text('导入配置…'), findsNothing);
     expect(find.text('一键部署 DSH…'), findsNothing);
     expect(find.text('安装插件市场…'), findsNothing);
+    expect(find.text('更改工作目录…'), findsNothing);
 
-    // Log area: the sidebar entry plus the dashboard section title.
-    expect(find.text('运行日志'), findsNWidgets(2));
-    expect(find.text('清空日志'), findsOneWidget);
+    // Logs are not shown on the dashboard: only the sidebar entry remains.
+    expect(find.text('运行日志'), findsOneWidget);
+    expect(find.text('清空日志'), findsNothing);
+    expect(find.byType(LogPanel), findsNothing);
   });
 
   testWidgets('the sidebar switches between the four pages', (
@@ -162,12 +172,15 @@ void main() {
     expect(find.text('服务地址：'), findsOneWidget);
     expect(find.text('DeepSeek Harness 本地服务管理'), findsNothing);
 
-    // 一键部署
-    await tester.tap(find.widgetWithText(DshSidebarItem, '一键部署'));
+    // DSH管理
+    await tester.tap(find.widgetWithText(DshSidebarItem, 'DSH管理'));
     await tester.pumpAndSettle();
 
     expect(find.text('服务地址：'), findsNothing);
-    expect(find.text('一键部署'), findsNWidgets(2)); // sidebar + card title
+    expect(find.text('DSH管理'), findsNWidgets(2)); // sidebar + page title
+    expect(find.text('更改工作目录…'), findsOneWidget);
+    expect(find.text('在资源管理器中打开'), findsOneWidget);
+    expect(find.text('当前工作目录：C:\\work'), findsOneWidget);
     expect(find.text('一键部署 DSH…'), findsOneWidget);
     expect(find.text('安装插件市场…'), findsOneWidget);
 
@@ -176,8 +189,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('一键部署 DSH…'), findsNothing);
+    expect(find.text('更改工作目录…'), findsNothing);
     expect(find.text('运行日志'), findsNWidgets(2));
     expect(find.text('清空日志'), findsOneWidget);
+    expect(find.byType(LogPanel), findsOneWidget);
 
     // 设置
     await tester.tap(find.widgetWithText(DshSidebarItem, '设置'));
@@ -211,7 +226,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('服务地址：'), findsOneWidget);
-    expect(find.text('运行日志'), findsNWidgets(2));
+    expect(find.text('运行日志'), findsOneWidget);
+    expect(find.text('更改工作目录…'), findsNothing);
   });
 
   testWidgets('switching pages cross-fades and slides the incoming page', (
@@ -381,7 +397,7 @@ void main() {
           );
 
           for (final String label in <String>[
-            '一键部署',
+            'DSH管理',
             '运行日志',
             '设置',
             '控制台',

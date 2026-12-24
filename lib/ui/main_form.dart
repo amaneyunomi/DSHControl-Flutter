@@ -16,7 +16,7 @@ const String kAppVersion = '1.0.0';
 /// The four sidebar pages, in sidebar order.
 enum DshPage {
   dashboard('控制台', Icons.dashboard_outlined),
-  deploy('一键部署', Icons.cloud_download_outlined),
+  deploy('DSH管理', Icons.cloud_download_outlined),
   logs('运行日志', Icons.receipt_long_outlined),
   settings('设置', Icons.settings_outlined);
 
@@ -122,7 +122,7 @@ class _MainFormState extends State<MainForm> {
       DshPage.dashboard => _DashboardPage(
         model: model,
       ),
-      DshPage.deploy => _DeployPage(model: model),
+      DshPage.deploy => _DshManagePage(model: model),
       DshPage.logs => _LogsPage(model: model),
       DshPage.settings => _SettingsPage(model: model),
     };
@@ -306,8 +306,8 @@ class _Sidebar extends StatelessWidget {
   }
 }
 
-/// 控制台: the header card, the stat tiles and the action cards scroll; the log
-/// card stays pinned at the bottom so the newest lines are always visible.
+/// 控制台: the header card, the stat tiles and the action cards. Logs live on
+/// the dedicated 运行日志 page only.
 class _DashboardPage extends StatelessWidget {
   const _DashboardPage({required this.model});
 
@@ -315,27 +315,16 @@ class _DashboardPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
+    return SingleChildScrollView(
       padding: const EdgeInsets.all(DshTheme.pagePadding),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Expanded(
-            child: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  _HeaderCard(model: model),
-                  const SizedBox(height: DshTheme.gap),
-                  _StatRow(model: model),
-                  const SizedBox(height: DshTheme.gap),
-                  _ActionsGrid(model: model),
-                ],
-              ),
-            ),
-          ),
+          _HeaderCard(model: model),
           const SizedBox(height: DshTheme.gap),
-          _LogCard(model: model, height: 130),
+          _StatRow(model: model),
+          const SizedBox(height: DshTheme.gap),
+          _ActionsGrid(model: model),
         ],
       ),
     );
@@ -512,7 +501,7 @@ class _StatRow extends StatelessWidget {
 }
 
 /// The two action cards below the tiles: 工作目录 and 服务, one row of two equal
-/// columns. 配置迁移 moved to 设置, 一键部署 became its own page.
+/// columns. 配置迁移 moved to 设置, 更改工作目录 moved to DSH管理.
 class _ActionsGrid extends StatelessWidget {
   const _ActionsGrid({required this.model});
 
@@ -528,13 +517,6 @@ class _ActionsGrid extends StatelessWidget {
             child: _GroupCard(
               caption: '工作目录',
               children: <Widget>[
-                DshGhostButton(
-                  text: '更改工作目录…',
-                  icon: Icons.folder_open_outlined,
-                  enabled: model.canChangeWorkingDirectory,
-                  onTap: () => unawaited(model.changeWorkingDirectory()),
-                  tooltip: '更改 DSH 的默认工作目录（新会话的默认工作区）。',
-                ),
                 DshGhostButton(
                   text: '在资源管理器中打开',
                   icon: Icons.open_in_new_rounded,
@@ -612,53 +594,9 @@ class _GroupCard extends StatelessWidget {
   }
 }
 
-/// The dashboard log card: section title with the 清空日志 action above a
-/// rounded log panel.
-class _LogCard extends StatelessWidget {
-  const _LogCard({
-    required this.model,
-    required this.height,
-  });
-
-  final MainFormModel model;
-  final double height;
-
-  @override
-  Widget build(BuildContext context) {
-    final DshPalette p = DshTheme.paletteOf(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        Row(
-          children: <Widget>[
-            Text('运行日志', style: DshTheme.logTitle(p)),
-            const Spacer(),
-            DshLinkButton(
-              text: '清空日志',
-              enabled: model.canClearLog,
-              onTap: model.clearLog,
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        SizedBox(
-          height: height,
-          child: DshCard(
-            padding: EdgeInsets.zero,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(DshTheme.cardRadius - 1),
-              child: LogPanel(lines: model.lines),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-/// 一键部署: the two deploy actions, moved off the dashboard.
-class _DeployPage extends StatelessWidget {
-  const _DeployPage({required this.model});
+/// DSH管理: working directory plus the deploy and plugin-market actions.
+class _DshManagePage extends StatelessWidget {
+  const _DshManagePage({required this.model});
 
   final MainFormModel model;
 
@@ -667,41 +605,90 @@ class _DeployPage extends StatelessWidget {
     final DshPalette p = DshTheme.paletteOf(context);
     return SingleChildScrollView(
       padding: const EdgeInsets.all(DshTheme.pagePadding),
-      child: DshCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Text('一键部署', style: DshTheme.logTitle(p)),
-            const SizedBox(height: 8),
-            Text(
-              '把 DSH 运行时部署到指定目录，或安装插件市场。',
-              style: DshTheme.mutedBody(p),
-            ),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Text('DSH管理', style: DshTheme.logTitle(p)),
+          const SizedBox(height: 8),
+          Text(
+            '管理工作目录，部署 DSH 运行时或安装插件市场。',
+            style: DshTheme.mutedBody(p),
+          ),
+          const SizedBox(height: 12),
+          DshCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                DshGhostButton(
-                  text: '一键部署 DSH…',
-                  icon: Icons.cloud_download_outlined,
-                  accent: true,
-                  enabled: model.canDeploy,
-                  onTap: () => unawaited(model.deployDsh()),
-                  tooltip: '自动安装 Node.js、最新版 DSH 和 pnpm 到本机托管运行时，'
-                      '可选同时安装插件市场。',
+                Text('工作目录', style: DshTheme.logTitle(p)),
+                const SizedBox(height: 8),
+                Text(
+                  '当前工作目录：${model.workingDirectoryText}',
+                  style: DshTheme.mutedBody(p),
                 ),
-                DshGhostButton(
-                  text: '安装插件市场…',
-                  icon: Icons.extension_outlined,
-                  enabled: model.canInstallPluginMarket,
-                  onTap: () => unawaited(model.installPluginMarket()),
-                  tooltip: '在当前 profile 中安装 DSH 插件市场（dshmarket）。',
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: <Widget>[
+                    DshGhostButton(
+                      text: '更改工作目录…',
+                      icon: Icons.folder_open_outlined,
+                      accent: true,
+                      enabled: model.canChangeWorkingDirectory,
+                      onTap: () => unawaited(model.changeWorkingDirectory()),
+                      tooltip: '更改 DSH 的默认工作目录（新会话的默认工作区）。',
+                    ),
+                    DshGhostButton(
+                      text: '在资源管理器中打开',
+                      icon: Icons.open_in_new_rounded,
+                      enabled: model.canOpenWorkingDirectory,
+                      onTap: model.openWorkingDirectory,
+                      tooltip: '在 Windows 资源管理器中打开当前工作目录：\n'
+                          '${model.workingDirectoryText}',
+                    ),
+                  ],
                 ),
               ],
             ),
-          ],
-        ),
+          ),
+          const SizedBox(height: DshTheme.gap),
+          DshCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text('运行时与插件', style: DshTheme.logTitle(p)),
+                const SizedBox(height: 8),
+                Text(
+                  '把 DSH 运行时部署到指定目录，或安装插件市场。',
+                  style: DshTheme.mutedBody(p),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: <Widget>[
+                    DshGhostButton(
+                      text: '一键部署 DSH…',
+                      icon: Icons.cloud_download_outlined,
+                      accent: true,
+                      enabled: model.canDeploy,
+                      onTap: () => unawaited(model.deployDsh()),
+                      tooltip: '自动安装 Node.js、最新版 DSH 和 pnpm 到本机托管运行时，'
+                          '可选同时安装插件市场。',
+                    ),
+                    DshGhostButton(
+                      text: '安装插件市场…',
+                      icon: Icons.extension_outlined,
+                      enabled: model.canInstallPluginMarket,
+                      onTap: () => unawaited(model.installPluginMarket()),
+                      tooltip: '在当前 profile 中安装 DSH 插件市场（dshmarket）。',
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

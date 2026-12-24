@@ -23,6 +23,15 @@ class _NoDialogs implements DialogHost {
   Future<ConfigExportOptions?> showExportOptions({
     required String profile,
     required String dshHome,
+    required List<ConfigMigrationItem> items,
+  }) async {
+    return null;
+  }
+
+  @override
+  Future<ConfigImportOptions?> showImportOptions({
+    required ConfigImportPlan plan,
+    required String targetHome,
   }) async {
     return null;
   }
@@ -193,6 +202,9 @@ void main() {
     await tester.pumpWidget(
       DshControlApp(model: model, navigatorKey: GlobalKey<NavigatorState>()),
     );
+    await tester.pumpAndSettle();
+    // The log panel lives on the 运行日志 page now.
+    await tester.tap(find.widgetWithText(DshSidebarItem, '运行日志'));
     await tester.pumpAndSettle();
 
     final BuildContext formContext = tester.element(find.byType(MainForm));

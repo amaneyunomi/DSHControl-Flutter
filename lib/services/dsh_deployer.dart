@@ -56,6 +56,19 @@ class PluginInstallResult {
   final String marketPackage;
 }
 
+/// Result of installing a list of plugins by npm package name.
+class PluginInstallOutcome {
+  const PluginInstallOutcome({
+    required this.installed,
+    required this.failures,
+  });
+
+  final List<String> installed;
+
+  /// Package name → error message for the packages that failed to install.
+  final Map<String, String> failures;
+}
+
 /// A minimal semantic version (major.minor.patch), used for Node.js checks.
 class SemVer implements Comparable<SemVer> {
   const SemVer(this.major, this.minor, this.patch);
@@ -387,7 +400,7 @@ class DshDeployer {
 
     final String profile = getProfileName(config);
     final String dshHome = getDshHome(config);
-    final String pathPrefix = nodeDir + p.separator + p.dirname(pnpmBin);
+    final String pathPrefix = '$nodeDir;${p.dirname(pnpmBin)}';
     final String workingDirectory =
         config.workingDirectory.trim().isNotEmpty &&
                 Directory(config.workingDirectory).existsSync()
@@ -440,6 +453,102 @@ class DshDeployer {
       pnpmPath: pnpmBin,
       marketPackage: marketPackage,
     );
+  }
+
+  /// Installs each plugin by its npm package name into [profile] of [dshHome].
+  ///
+  /// The installation goes through DSH's own plugin command, which installs
+  /// from the npm registry and updates the profile's dependencies and bundles.
+  /// A failing package does not stop the remaining ones; failures are
+  /// collected in the returned [PluginInstallOutcome].
+  static Future<PluginInstallOutcome> installPlugins(
+    DshConfig config,
+    List<String> packages, {
+    String? profile,
+    String? dshHome,
+    void Function(String message)? progress,
+  }) async {
+    final List<String> installed = <String>[];
+    final Map<String, String> failures = <String, String>{};
+    if (packages.isEmpty) {
+      return PluginInstallOutcome(installed: installed, failures: failures);
+    }
+
+    final String effectiveProfile = profile ?? getProfileName(config);
+    final String effectiveHome = dshHome ?? getDshHome(config);
+    final String root = getRuntimeRoot();
+    Directory(root).createSync(recursive: true);
+    progress?.call('正在定位 DSH 与 Node.js…');
+    final _DshCommandTarget target = _resolveDshCommand(config);
+    progress?.call('DSH：${target.display}');
+
+    final String nodeDir = p.dirname(target.nodeExe);
+    final String pnpmBin =
+        await _resolvePnpmForPlugin(target.nodeExe, root, progress);
+    progress?.call('pnpm 就绪：$pnpmBin');
+
+    final String pathPrefix = '$nodeDir;${p.dirname(pnpmBin)}';
+    final String workingDirectory =
+        config.workingDirectory.trim().isNotEmpty &&
+                Directory(config.workingDirectory).existsSync()
+            ? _fullPath(config.workingDirectory)
+            : root;
+
+    for (final String package in packages) {
+      final String name = package.trim();
+      if (name.isEmpty ||
+          name.startsWith('-') ||
+          RegExp(r'\s').hasMatch(name)) {
+        failures[package] = '无效的插件包名。';
+        continue;
+      }
+      final List<String> pluginArgs = <String>[
+        'plugin',
+        '--profile',
+        effectiveProfile,
+        'add',
+        name,
+      ];
+      progress?.call('正在安装插件 $name（profile：$effectiveProfile）…');
+      try {
+        if (target.shimPath != null) {
+          final String commandLine = <String>[
+            _quote(target.shimPath!),
+            ...pluginArgs.map(_quote),
+          ].join(' ');
+          await _runCmd(
+            commandLine,
+            workingDirectory,
+            pathPrefix,
+            effectiveHome,
+            progress,
+            '安装插件 $name',
+            timeoutMinutes: 30,
+          );
+        } else {
+          final List<String> args = <String>[
+            ...target.prefixArguments,
+            ...pluginArgs,
+          ];
+          await _runProcess(
+            target.fileName,
+            args,
+            workingDirectory,
+            pathPrefix,
+            effectiveHome,
+            progress,
+            '安装插件 $name',
+            timeoutMinutes: 30,
+          );
+        }
+        installed.add(name);
+        progress?.call('插件 $name 安装完成。');
+      } catch (error) {
+        failures[name] = error.toString();
+        progress?.call('插件 $name 安装失败：$error');
+      }
+    }
+    return PluginInstallOutcome(installed: installed, failures: failures);
   }
 
   // ---------------------------------------------------------------------
@@ -843,7 +952,7 @@ class DshDeployer {
     final String profile = getProfileName(config);
     final String dshHome = getDshHome(config);
     final String nodeDir = p.dirname(nodeExe);
-    final String pathPrefix = nodeDir + p.separator + pnpmBinDir;
+    final String pathPrefix = '$nodeDir;$pnpmBinDir';
 
     progress?.call('正在安装 DSH 插件市场 $marketPackage（profile：$profile）…');
     await _runProcess(

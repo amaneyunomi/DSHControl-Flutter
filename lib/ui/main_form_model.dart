@@ -459,6 +459,18 @@ class MainFormModel extends ChangeNotifier {
     }
     final String profile = ConfigTransfer.getProfileName(config);
     final String dshHome = ConfigTransfer.getDshHome(config);
+    final List<ConfigMigrationItem> items = ConfigTransfer.scanExportItems(
+      config,
+      configPath: configPath,
+    );
+    if (items.isEmpty) {
+      NativeDialogs.showMessageBox(
+        text: '未找到可导出的配置项。\n请确认 DSH 已初始化，并检查 dsh-control.json 的 DshArgs 与 DshHome。',
+        caption: '导出配置',
+        icon: NativeMessageBoxIcon.warning,
+      );
+      return;
+    }
     final String? zipPath = NativeDialogs.saveFile(
       title: '导出 DSH 配置',
       filter: 'DSH 配置包 (*.zip)|*.zip',
@@ -473,6 +485,7 @@ class MainFormModel extends ChangeNotifier {
     final ConfigExportOptions? options = await dialogHost.showExportOptions(
       profile: profile,
       dshHome: dshHome,
+      items: items,
     );
     if (options == null) {
       return;
@@ -492,10 +505,13 @@ class MainFormModel extends ChangeNotifier {
       uiLog(
         LogLevel.app,
         'profile “${result.profile}”，${result.fileCount} 个文件，'
-        '${result.includesPlugins ? "含已安装插件" : "不含插件文件"}'
+        '${result.includesPlugins ? "含插件清单（${result.pluginPackages.length} 个 npm 包）" : "不含插件清单"}'
         '${result.includesControllerConfig ? "，含控制器配置" : ""}，'
         '大小 ${formatSize(result.bytes)}。',
       );
+      if (result.pluginPackages.isNotEmpty) {
+        uiLog(LogLevel.app, '插件包名：${result.pluginPackages.join("、")}');
+      }
       for (final String warning in result.warnings) {
         uiLog(LogLevel.warning, warning);
       }
@@ -558,7 +574,17 @@ class MainFormModel extends ChangeNotifier {
     }
 
     final String targetHome = plan.dshHome ?? ConfigTransfer.getDshHome(config);
-    final String summary = buildImportSummary(plan, currentProfile, targetHome);
+    final ConfigImportOptions? importOptions =
+        await dialogHost.showImportOptions(plan: plan, targetHome: targetHome);
+    if (importOptions == null) {
+      return;
+    }
+    final String summary = buildImportSummary(
+      plan,
+      currentProfile,
+      targetHome,
+      selectedItems: importOptions.selectedItems,
+    );
     final NativeMessageBoxResult confirm = NativeDialogs.showMessageBox(
       text: '$summary\n导入前会自动备份当前配置。是否继续？',
       caption: '确认导入',
@@ -600,6 +626,7 @@ class MainFormModel extends ChangeNotifier {
         configPath,
         archivePath,
         backupDirectory,
+        options: importOptions,
         progress: _logProgress,
       );
 
@@ -614,6 +641,19 @@ class MainFormModel extends ChangeNotifier {
       if (result.restoredPlugins) {
         uiLog(LogLevel.success, '已恢复已安装插件文件（node_modules）。');
       }
+      if (result.installedPlugins.isNotEmpty) {
+        uiLog(
+          LogLevel.success,
+          '已按 npm 包名安装插件：${result.installedPlugins.join("、")}',
+        );
+      }
+      for (final MapEntry<String, String> failure
+          in result.pluginInstallErrors.entries) {
+        uiLog(
+          LogLevel.error,
+          '插件 ${failure.key} 安装失败：${failure.value}',
+        );
+      }
       if (result.controllerConfigApplied) {
         uiLog(LogLevel.app, '控制器配置（dsh-control.json）已更新。');
       }
@@ -627,6 +667,8 @@ class MainFormModel extends ChangeNotifier {
       final String completionMessage =
           '配置导入完成：已恢复 ${result.filesRestored} 个文件，'
           'profile “${result.profile}”。'
+          '${result.installedPlugins.isNotEmpty ? "\n已安装插件：${result.installedPlugins.join("、")}" : ""}'
+          '${result.pluginInstallErrors.isNotEmpty ? "\n${result.pluginInstallErrors.length} 个插件未能安装，详情见运行日志。" : ""}'
           '${result.backupPath != null ? "\n\n导入前备份：${result.backupPath}" : ""}';
 
       bool restart = false;

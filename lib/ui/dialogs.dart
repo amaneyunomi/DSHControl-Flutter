@@ -10,12 +10,30 @@ Future<ConfigExportOptions?> showExportOptionsDialog(
   BuildContext context, {
   required String profile,
   required String dshHome,
+  required List<ConfigMigrationItem> items,
 }) {
   return showDialog<ConfigExportOptions>(
     context: context,
     barrierDismissible: false,
+    builder: (BuildContext context) => ExportOptionsDialog(
+      profile: profile,
+      dshHome: dshHome,
+      items: items,
+    ),
+  );
+}
+
+/// Shows the import options dialog; null when cancelled.
+Future<ConfigImportOptions?> showImportOptionsDialog(
+  BuildContext context, {
+  required ConfigImportPlan plan,
+  required String targetHome,
+}) {
+  return showDialog<ConfigImportOptions>(
+    context: context,
+    barrierDismissible: false,
     builder: (BuildContext context) =>
-        ExportOptionsDialog(profile: profile, dshHome: dshHome),
+        ImportOptionsDialog(plan: plan, targetHome: targetHome),
   );
 }
 
@@ -40,6 +58,12 @@ abstract class DialogHost {
   Future<ConfigExportOptions?> showExportOptions({
     required String profile,
     required String dshHome,
+    required List<ConfigMigrationItem> items,
+  });
+
+  Future<ConfigImportOptions?> showImportOptions({
+    required ConfigImportPlan plan,
+    required String targetHome,
   });
 
   Future<bool?> showDeployOptions({
@@ -59,6 +83,7 @@ class NavigatorDialogHost implements DialogHost {
   Future<ConfigExportOptions?> showExportOptions({
     required String profile,
     required String dshHome,
+    required List<ConfigMigrationItem> items,
   }) {
     final BuildContext? context = _context;
     if (context == null) {
@@ -68,6 +93,23 @@ class NavigatorDialogHost implements DialogHost {
       context,
       profile: profile,
       dshHome: dshHome,
+      items: items,
+    );
+  }
+
+  @override
+  Future<ConfigImportOptions?> showImportOptions({
+    required ConfigImportPlan plan,
+    required String targetHome,
+  }) {
+    final BuildContext? context = _context;
+    if (context == null) {
+      return Future<ConfigImportOptions?>.value();
+    }
+    return showImportOptionsDialog(
+      context,
+      plan: plan,
+      targetHome: targetHome,
     );
   }
 
@@ -94,23 +136,30 @@ class ExportOptionsDialog extends StatefulWidget {
     super.key,
     required this.profile,
     required this.dshHome,
+    required this.items,
   });
 
   final String profile;
   final String dshHome;
+  final List<ConfigMigrationItem> items;
 
   @override
   State<ExportOptionsDialog> createState() => _ExportOptionsDialogState();
 }
 
 class _ExportOptionsDialogState extends State<ExportOptionsDialog> {
-  bool _includePlugins = true;
-  bool _includeController = true;
+  late final Set<String> _selected = widget.items
+      .map((ConfigMigrationItem item) => item.id)
+      .toSet();
+  bool _showEmptyError = false;
 
   void _submit() {
-    final ConfigExportOptions options = ConfigExportOptions()
-      ..includePlugins = _includePlugins
-      ..includeControllerConfig = _includeController;
+    if (_selected.isEmpty) {
+      setState(() => _showEmptyError = true);
+      return;
+    }
+    final ConfigExportOptions options =
+        ConfigExportOptions(selectedItems: _selected);
     Navigator.of(context).pop(options);
   }
 
@@ -129,25 +178,217 @@ class _ExportOptionsDialogState extends State<ExportOptionsDialog> {
           style: DshTheme.dialogInfo(p),
         ),
         const SizedBox(height: 10),
-        DshCheckbox(
-          value: _includePlugins,
-          onChanged: (bool value) => setState(() => _includePlugins = value),
-          label:
-              '包含已安装插件文件（node_modules）\n体积较大，但可在新机器上离线恢复全部插件。',
+        _MigrationItemPicker(
+          items: widget.items,
+          selected: _selected,
+          onChanged: (Set<String> selected) => setState(() {
+            _selected
+              ..clear()
+              ..addAll(selected);
+            _showEmptyError = false;
+          }),
         ),
-        const SizedBox(height: 8),
-        DshCheckbox(
-          value: _includeController,
-          onChanged: (bool value) => setState(() => _includeController = value),
-          label:
-              '包含控制器配置（dsh-control.json）\n导入时会替换目标机器上的启动配置（工作目录、DshArgs、DshUrl、DshHome 等）。',
-        ),
+        if (_showEmptyError) ...<Widget>[
+          const SizedBox(height: 6),
+          Text(
+            '请至少选择一项要导出的配置。',
+            style: DshTheme.mutedBody(p).copyWith(color: p.dangerForeground),
+          ),
+        ],
         const SizedBox(height: 8),
         SizedBox(
           width: 500,
           child: Text(
-            '不包含会话记录、附件、缓存、日志和密钥文件（.env、.credentials.yaml、openai-gateway/api-key 等）；迁移后请重新填写密钥。',
+            '插件只导出 npm 包名（plugins.json），导入时按包名自动安装。不包含会话记录、附件、缓存、日志和密钥文件（.env、.credentials.yaml、openai-gateway/api-key 等）；迁移后请重新填写密钥。',
             style: DshTheme.mutedBody(p),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Import options: choose which items of a package to import.
+class ImportOptionsDialog extends StatefulWidget {
+  const ImportOptionsDialog({
+    super.key,
+    required this.plan,
+    required this.targetHome,
+  });
+
+  final ConfigImportPlan plan;
+  final String targetHome;
+
+  @override
+  State<ImportOptionsDialog> createState() => _ImportOptionsDialogState();
+}
+
+class _ImportOptionsDialogState extends State<ImportOptionsDialog> {
+  late final Set<String> _selected = widget.plan.items
+      .map((ConfigMigrationItem item) => item.id)
+      .toSet();
+  bool _showEmptyError = false;
+
+  void _submit() {
+    if (_selected.isEmpty) {
+      setState(() => _showEmptyError = true);
+      return;
+    }
+    Navigator.of(context)
+        .pop(ConfigImportOptions(selectedItems: _selected));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final DshPalette p = DshTheme.paletteOf(context);
+    return _OptionDialogFrame(
+      title: '导入选项',
+      width: 600,
+      onAccept: _submit,
+      onCancel: () => Navigator.of(context).pop(),
+      acceptText: '开始导入',
+      children: <Widget>[
+        Text(
+          '配置包：${widget.plan.archivePath}\n'
+          'Profile：${widget.plan.profile}\n'
+          '目标 DSH_HOME：${widget.targetHome}',
+          style: DshTheme.dialogInfo(p),
+        ),
+        const SizedBox(height: 10),
+        _MigrationItemPicker(
+          items: widget.plan.items,
+          selected: _selected,
+          onChanged: (Set<String> selected) => setState(() {
+            _selected
+              ..clear()
+              ..addAll(selected);
+            _showEmptyError = false;
+          }),
+        ),
+        if (_showEmptyError) ...<Widget>[
+          const SizedBox(height: 6),
+          Text(
+            '请至少选择一项要导入的配置。',
+            style: DshTheme.mutedBody(p).copyWith(color: p.dangerForeground),
+          ),
+        ],
+        const SizedBox(height: 8),
+        SizedBox(
+          width: 560,
+          child: Text(
+            '导入前会自动备份当前配置。勾选“插件（npm 包名）”后，导入时会按包名自动安装插件（需要网络连接与可用的 DSH/Node.js 环境）。',
+            style: DshTheme.mutedBody(p),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Grouped checkbox list shared by the export and import option dialogs.
+class _MigrationItemPicker extends StatelessWidget {
+  const _MigrationItemPicker({
+    required this.items,
+    required this.selected,
+    required this.onChanged,
+  });
+
+  final List<ConfigMigrationItem> items;
+  final Set<String> selected;
+  final ValueChanged<Set<String>> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final DshPalette p = DshTheme.paletteOf(context);
+    final List<ConfigItemGroup> groups = ConfigItemGroup.values
+        .where(
+          (ConfigItemGroup group) =>
+              items.any((ConfigMigrationItem item) => item.group == group),
+        )
+        .toList();
+    final int selectedCount = items
+        .where((ConfigMigrationItem item) => selected.contains(item.id))
+        .length;
+
+    void toggle(ConfigMigrationItem item, bool value) {
+      final Set<String> next = Set<String>.from(selected);
+      if (value) {
+        next.add(item.id);
+      } else {
+        next.remove(item.id);
+      }
+      onChanged(next);
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Text(
+              '已选择 $selectedCount / ${items.length} 项',
+              style: DshTheme.mutedBody(p),
+            ),
+            const Spacer(),
+            DshLinkButton(
+              text: '全选',
+              width: 52,
+              height: 24,
+              enabled: selectedCount != items.length,
+              onTap: () => onChanged(
+                items.map((ConfigMigrationItem item) => item.id).toSet(),
+              ),
+            ),
+            DshLinkButton(
+              text: '全不选',
+              width: 64,
+              height: 24,
+              enabled: selectedCount != 0,
+              onTap: () => onChanged(<String>{}),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 320),
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                for (int i = 0; i < groups.length; i++) ...<Widget>[
+                  Padding(
+                    padding: EdgeInsets.only(
+                      top: i == 0 ? 0 : 10,
+                      bottom: 4,
+                    ),
+                    child: Text(
+                      groups[i].title,
+                      style: TextStyle(
+                        fontFamily: DshTheme.uiFont,
+                        fontFamilyFallback: DshTheme.uiFontFallback,
+                        fontSize: DshTheme.baseFontSize,
+                        fontWeight: FontWeight.bold,
+                        color: p.strongText,
+                      ),
+                    ),
+                  ),
+                  for (final ConfigMigrationItem item in items.where(
+                    (ConfigMigrationItem item) => item.group == groups[i],
+                  ))
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: DshCheckbox(
+                        value: selected.contains(item.id),
+                        onChanged: (bool value) => toggle(item, value),
+                        label: item.detail == null
+                            ? item.label
+                            : '${item.label}（${item.detail}）',
+                      ),
+                    ),
+                ],
+              ],
+            ),
           ),
         ),
       ],

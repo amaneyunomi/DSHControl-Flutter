@@ -19,6 +19,15 @@ class _NoDialogs implements DialogHost {
   Future<ConfigExportOptions?> showExportOptions({
     required String profile,
     required String dshHome,
+    required List<ConfigMigrationItem> items,
+  }) async {
+    return null;
+  }
+
+  @override
+  Future<ConfigImportOptions?> showImportOptions({
+    required ConfigImportPlan plan,
+    required String targetHome,
   }) async {
     return null;
   }
@@ -181,7 +190,9 @@ void main() {
     expect(model.state, DshState.stopped);
     expect(find.text('已停止'), findsNWidgets(3));
 
-    // 清空日志
+    // 清空日志（运行日志已从仪表盘移到“运行日志”页面）
+    await tester.tap(find.text('运行日志'));
+    await tester.pumpAndSettle();
     expect(model.lines, isNotEmpty);
     await tester.ensureVisible(find.text('清空日志'));
     await tester.tap(find.text('清空日志'));

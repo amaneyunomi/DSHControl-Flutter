@@ -7,6 +7,7 @@ import 'package:archive/archive_io.dart';
 import 'package:path/path.dart' as p;
 
 import '../models/dsh_config.dart';
+import 'dsh_deployer.dart';
 
 /// Mirrors the C# `InvalidDataException` used by ConfigTransfer for every
 /// rejected package.
@@ -31,13 +32,76 @@ class ProfileDirectoryNotFoundException implements Exception {
   String toString() => message;
 }
 
-class ConfigExportOptions {
-  /// Include profiles\<profile>\node_modules so plugins can be restored offline.
-  bool includePlugins = true;
+/// Groups of selectable migration items, in display order.
+enum ConfigItemGroup {
+  profile('Profile 配置'),
+  plugins('插件'),
+  homeSettings('全局设置'),
+  pluginConfigs('插件配置'),
+  controllerConfig('控制器配置');
 
-  /// Include the controller's dsh-control.json in the package.
-  bool includeControllerConfig = true;
+  const ConfigItemGroup(this.title);
+
+  final String title;
 }
+
+/// One selectable configuration item in an export or import package.
+///
+/// [id] is the item's stable identifier: the archive entry name
+/// (`profile/<profile>/<file>`, `home/settings.yaml`, `plugin-configs/<path>`,
+/// `dsh-control.json`) or `plugins` for the npm package name list.
+class ConfigMigrationItem {
+  const ConfigMigrationItem({
+    required this.id,
+    required this.label,
+    required this.group,
+    this.detail,
+    this.size = 0,
+    this.isDirectory = false,
+  });
+
+  final String id;
+  final String label;
+  final ConfigItemGroup group;
+  final String? detail;
+  final int size;
+  final bool isDirectory;
+}
+
+/// Selected items for export; a null [selectedItems] means every available item.
+class ConfigExportOptions {
+  ConfigExportOptions({Iterable<String>? selectedItems})
+      : selectedItems = selectedItems == null
+            ? null
+            : Set<String>.unmodifiable(selectedItems);
+
+  final Set<String>? selectedItems;
+
+  bool includes(String itemId) =>
+      selectedItems == null || selectedItems!.contains(itemId);
+}
+
+/// Selected items for import; a null [selectedItems] means every item in the package.
+class ConfigImportOptions {
+  ConfigImportOptions({Iterable<String>? selectedItems})
+      : selectedItems = selectedItems == null
+            ? null
+            : Set<String>.unmodifiable(selectedItems);
+
+  final Set<String>? selectedItems;
+
+  bool includes(String itemId) =>
+      selectedItems == null || selectedItems!.contains(itemId);
+}
+
+/// Installs plugins by npm package name. Injected in tests.
+typedef PluginInstaller = Future<PluginInstallOutcome> Function(
+  DshConfig config, {
+  required String profile,
+  required String dshHome,
+  required List<String> packages,
+  void Function(String message)? progress,
+});
 
 class ConfigExportResult {
   ConfigExportResult({
@@ -47,8 +111,10 @@ class ConfigExportResult {
     required this.includesPlugins,
     required this.includesControllerConfig,
     required this.profile,
+    List<String>? pluginPackages,
     List<String>? warnings,
-  }) : warnings = warnings ?? <String>[];
+  })  : pluginPackages = pluginPackages ?? <String>[],
+        warnings = warnings ?? <String>[];
 
   final String path;
   final int bytes;
@@ -56,6 +122,7 @@ class ConfigExportResult {
   final bool includesPlugins;
   final bool includesControllerConfig;
   final String profile;
+  final List<String> pluginPackages;
   final List<String> warnings;
 }
 
@@ -73,7 +140,9 @@ class ConfigImportPlan {
     required this.fileCount,
     required this.entryCount,
     required this.uncompressedBytes,
-  });
+    required this.items,
+    List<String>? pluginPackages,
+  }) : pluginPackages = pluginPackages ?? <String>[];
 
   final String archivePath;
   final String profile;
@@ -89,6 +158,8 @@ class ConfigImportPlan {
   final int fileCount;
   final int entryCount;
   final int uncompressedBytes;
+  final List<ConfigMigrationItem> items;
+  final List<String> pluginPackages;
 }
 
 class ConfigImportResult {
@@ -100,8 +171,12 @@ class ConfigImportResult {
     required this.controllerConfigApplied,
     required this.backupPath,
     required this.filesRestored,
+    List<String>? installedPlugins,
+    Map<String, String>? pluginInstallErrors,
     List<String>? warnings,
-  }) : warnings = warnings ?? <String>[];
+  })  : installedPlugins = installedPlugins ?? <String>[],
+        pluginInstallErrors = pluginInstallErrors ?? <String, String>{},
+        warnings = warnings ?? <String>[];
 
   final String archivePath;
   final String profile;
@@ -110,6 +185,8 @@ class ConfigImportResult {
   final bool controllerConfigApplied;
   final String? backupPath;
   final int filesRestored;
+  final List<String> installedPlugins;
+  final Map<String, String> pluginInstallErrors;
   final List<String> warnings;
 }
 
@@ -256,8 +333,10 @@ class ConfigTransfer {
     String configPath,
     String archivePath,
     String backupDirectory, {
+    ConfigImportOptions? options,
     void Function(String message)? progress,
     String? dshHomeOverride,
+    PluginInstaller? pluginInstaller,
   }) async {
     final String fullPath = _fullPath(archivePath);
     final _OpenedArchive opened = _openArchive(fullPath);
@@ -272,14 +351,29 @@ class ConfigTransfer {
       );
       final List<String> warnings = <String>[];
 
+      final Set<String> selectedIds = analysis.items
+          .map((ConfigMigrationItem item) => item.id)
+          .where((String id) => options?.includes(id) ?? true)
+          .toSet();
+      if (selectedIds.isEmpty) {
+        throw ConfigTransferException('未选择任何要导入的配置项。');
+      }
+
+      final bool controllerSelected = analysis.importedController != null &&
+          selectedIds.contains('dsh-control.json');
       final DshConfig targetConfig =
-          analysis.importedController ?? _cloneConfig(config);
+          controllerSelected ? analysis.importedController! : _cloneConfig(config);
       final String targetHome =
           getDshHome(targetConfig, dshHomeOverride: dshHomeOverride);
       final String profile = analysis.profile;
       final String targetProfileDir = p.join(targetHome, 'profiles', profile);
+      final String nodeModulesItemId = 'profile/$profile/node_modules';
+      final bool legacyPluginsSelected =
+          selectedIds.contains(nodeModulesItemId);
+      final bool pluginsSelected =
+          selectedIds.contains('plugins') && analysis.pluginPackages.isNotEmpty;
 
-      if (analysis.importedController == null &&
+      if (!controllerSelected &&
           !_equalsIgnoreCase(profile, getProfileName(config))) {
         throw ConfigTransferException(
           '配置包的 profile 为 "$profile"，与当前控制器使用的 profile "${getProfileName(config)}" 不一致。'
@@ -287,7 +381,7 @@ class ConfigTransfer {
         );
       }
 
-      if (analysis.importedController != null) {
+      if (controllerSelected) {
         final String configuredProfile =
             getProfileName(analysis.importedController!);
         if (!_equalsIgnoreCase(configuredProfile, profile)) {
@@ -297,9 +391,15 @@ class ConfigTransfer {
         }
       }
 
-      if (!analysis.includesPlugins) {
+      if (analysis.pluginPackages.isNotEmpty && !pluginsSelected) {
         warnings.add(
-          '配置包不含插件文件（node_modules），已安装的插件目录保持不变；如插件清单有变化，请在导入后重新安装插件。',
+          '配置包包含 ${analysis.pluginPackages.length} 个插件（npm 包名），但未选择导入插件，已安装的插件保持不变。',
+        );
+      } else if (analysis.includesPlugins &&
+          !legacyPluginsSelected &&
+          !pluginsSelected) {
+        warnings.add(
+          '未选择导入旧格式插件文件（node_modules），已安装的插件目录保持不变。',
         );
       }
 
@@ -312,9 +412,19 @@ class ConfigTransfer {
         backupPath = _makeUniquePath(
           p.join(backupDirectory, 'pre-import-${_timestamp()}.zip'),
         );
-        final ConfigExportOptions backupOptions = ConfigExportOptions()
-          ..includePlugins = false
-          ..includeControllerConfig = true;
+        final Set<String> backupIds = scanExportItems(
+          config,
+          configPath: configPath,
+          dshHomeOverride: dshHomeOverride,
+        )
+            .where(
+              (ConfigMigrationItem item) =>
+                  item.group != ConfigItemGroup.plugins,
+            )
+            .map((ConfigMigrationItem item) => item.id)
+            .toSet();
+        final ConfigExportOptions backupOptions =
+            ConfigExportOptions(selectedItems: backupIds);
         await _exportCore(
           config,
           configPath,
@@ -337,11 +447,17 @@ class ConfigTransfer {
       try {
         // 1. Extract into a staging directory first, so path/zip errors do not
         // touch live files.
+        final List<_PlannedEntry> selectedEntries = analysis.entries
+            .where(
+              (_PlannedEntry e) =>
+                  selectedIds.contains(_itemIdForEntry(profile, e)),
+            )
+            .toList();
         final int totalFiles =
-            analysis.entries.where((_PlannedEntry e) => !e.isDirectory).length;
+            selectedEntries.where((_PlannedEntry e) => !e.isDirectory).length;
         int extractedFiles = 0;
         int processedEntries = 0;
-        for (final _PlannedEntry item in analysis.entries) {
+        for (final _PlannedEntry item in selectedEntries) {
           processedEntries++;
 
           String dest;
@@ -432,10 +548,49 @@ class ConfigTransfer {
 
         // 4. Apply the controller configuration last, once all DSH files are in place.
         bool controllerApplied = false;
-        if (analysis.importedController != null) {
+        if (controllerSelected) {
           config.copyFrom(analysis.importedController!);
           config.save(configPath);
           controllerApplied = true;
+        }
+
+        // 5. Install plugins from the npm package name list.
+        final List<String> installedPlugins = <String>[];
+        final Map<String, String> pluginInstallErrors = <String, String>{};
+        if (pluginsSelected) {
+          Directory(targetProfileDir).createSync(recursive: true);
+          progress?.call(
+            '正在安装插件（共 ${analysis.pluginPackages.length} 个 npm 包）…',
+          );
+          final PluginInstaller installer =
+              pluginInstaller ?? _installPluginsWithDsh;
+          PluginInstallOutcome outcome;
+          try {
+            outcome = await installer(
+              config,
+              profile: profile,
+              dshHome: targetHome,
+              packages: analysis.pluginPackages,
+              progress: progress,
+            );
+          } on Object catch (error) {
+            outcome = PluginInstallOutcome(
+              installed: const <String>[],
+              failures: <String, String>{
+                for (final String package in analysis.pluginPackages)
+                  package: _errorMessage(error),
+              },
+            );
+          }
+          installedPlugins.addAll(outcome.installed);
+          pluginInstallErrors.addAll(outcome.failures);
+          if (installedPlugins.isNotEmpty) {
+            progress?.call('已安装插件：${installedPlugins.join("、")}');
+          }
+          for (final MapEntry<String, String> failure
+              in pluginInstallErrors.entries) {
+            warnings.add('插件 ${failure.key} 安装失败：${failure.value}');
+          }
         }
 
         progress?.call('导入完成。');
@@ -447,6 +602,8 @@ class ConfigTransfer {
           controllerConfigApplied: controllerApplied,
           backupPath: backupPath,
           filesRestored: extractedFiles,
+          installedPlugins: installedPlugins,
+          pluginInstallErrors: pluginInstallErrors,
           warnings: warnings,
         );
       } finally {
@@ -457,9 +614,171 @@ class ConfigTransfer {
     }
   }
 
+  static Future<PluginInstallOutcome> _installPluginsWithDsh(
+    DshConfig config, {
+    required String profile,
+    required String dshHome,
+    required List<String> packages,
+    void Function(String message)? progress,
+  }) {
+    return DshDeployer.installPlugins(
+      config,
+      packages,
+      profile: profile,
+      dshHome: dshHome,
+      progress: progress,
+    );
+  }
+
   // ---------------------------------------------------------------------------
   // Export
   // ---------------------------------------------------------------------------
+
+  /// Lists every configuration item that can currently be exported.
+  static List<ConfigMigrationItem> scanExportItems(
+    DshConfig config, {
+    String? configPath,
+    String? dshHomeOverride,
+  }) {
+    final String dshHome = getDshHome(config, dshHomeOverride: dshHomeOverride);
+    final String profile = getProfileName(config);
+    final String profileDir = p.join(dshHome, 'profiles', profile);
+    final List<ConfigMigrationItem> items = <ConfigMigrationItem>[];
+
+    if (Directory(profileDir).existsSync()) {
+      for (final String file in _profileConfigFiles) {
+        final File source = File(p.join(profileDir, file));
+        if (source.existsSync()) {
+          items.add(ConfigMigrationItem(
+            id: 'profile/$profile/$file',
+            label: file,
+            group: ConfigItemGroup.profile,
+            size: source.lengthSync(),
+          ));
+        }
+      }
+
+      final List<String> packages = _readPluginNames(profileDir);
+      if (packages.isNotEmpty) {
+        items.add(ConfigMigrationItem(
+          id: 'plugins',
+          label: '插件（npm 包名）',
+          group: ConfigItemGroup.plugins,
+          detail: _pluginListDetail(packages),
+        ));
+      }
+    }
+
+    final File settings = File(p.join(dshHome, 'settings.yaml'));
+    if (settings.existsSync()) {
+      items.add(ConfigMigrationItem(
+        id: 'home/settings.yaml',
+        label: 'settings.yaml',
+        group: ConfigItemGroup.homeSettings,
+        size: settings.lengthSync(),
+      ));
+    }
+
+    for (final String relative in _pluginConfigFiles) {
+      final File source = File(
+        p.joinAll(<String>[dshHome, ...p.posix.split(relative)]),
+      );
+      if (source.existsSync()) {
+        items.add(ConfigMigrationItem(
+          id: 'plugin-configs/$relative',
+          label: relative,
+          group: ConfigItemGroup.pluginConfigs,
+          size: source.lengthSync(),
+        ));
+      }
+    }
+
+    final Directory storagesDir = Directory(p.join(dshHome, 'storages'));
+    if (storagesDir.existsSync()) {
+      final List<FileSystemEntity> entries =
+          storagesDir.listSync(followLinks: false)
+            ..sort(
+              (FileSystemEntity a, FileSystemEntity b) =>
+                  a.path.toLowerCase().compareTo(b.path.toLowerCase()),
+            );
+      for (final FileSystemEntity entity in entries) {
+        if (entity is! File) {
+          continue;
+        }
+        final String name = p.basename(entity.path);
+        if (name.startsWith('cua_permissions_') && name.endsWith('.json')) {
+          items.add(ConfigMigrationItem(
+            id: 'plugin-configs/storages/$name',
+            label: 'storages/$name',
+            group: ConfigItemGroup.pluginConfigs,
+            size: entity.lengthSync(),
+          ));
+        }
+      }
+    }
+
+    for (final String relativeDir in _pluginConfigDirectories) {
+      final Directory sourceDir = Directory(p.join(dshHome, relativeDir));
+      if (!sourceDir.existsSync()) {
+        continue;
+      }
+      final List<String> files = _enumerateFilesSafely(sourceDir.path)
+        ..sort(
+          (String a, String b) => a.toLowerCase().compareTo(b.toLowerCase()),
+        );
+      if (files.isEmpty) {
+        items.add(ConfigMigrationItem(
+          id: 'plugin-configs/$relativeDir',
+          label: relativeDir,
+          group: ConfigItemGroup.pluginConfigs,
+          detail: '空目录',
+          isDirectory: true,
+        ));
+        continue;
+      }
+      for (final String file in files) {
+        final String relative = _toPosix(p.relative(file, from: sourceDir.path));
+        items.add(ConfigMigrationItem(
+          id: 'plugin-configs/$relativeDir/$relative',
+          label: '$relativeDir/$relative',
+          group: ConfigItemGroup.pluginConfigs,
+          size: File(file).lengthSync(),
+        ));
+      }
+    }
+
+    if (configPath != null) {
+      final File controller = File(configPath);
+      if (controller.existsSync()) {
+        items.add(ConfigMigrationItem(
+          id: 'dsh-control.json',
+          label: 'dsh-control.json',
+          group: ConfigItemGroup.controllerConfig,
+          size: controller.lengthSync(),
+        ));
+      }
+    }
+
+    return items;
+  }
+
+  static String _pluginListDetail(List<String> packages) {
+    const int maxShown = 5;
+    final String shown = packages.take(maxShown).join('、');
+    return packages.length <= maxShown
+        ? '共 ${packages.length} 个：$shown'
+        : '共 ${packages.length} 个：$shown 等';
+  }
+
+  static List<String> _readPluginNames(String profileDir) {
+    final Set<String> names = <String>{};
+    for (final _PluginManifestEntry plugin in _readPlugins(profileDir)) {
+      if (plugin.source == 'dependency' && _isValidPackageName(plugin.name)) {
+        _addIgnoreCase(names, plugin.name);
+      }
+    }
+    return names.toList();
+  }
 
   static Future<ConfigExportResult> _exportCore(
     DshConfig config,
@@ -488,103 +807,77 @@ class ConfigTransfer {
 
     progress?.call('正在扫描配置…');
     final List<String> warnings = <String>[];
+    final List<ConfigMigrationItem> available = scanExportItems(
+      config,
+      configPath: configPath,
+      dshHomeOverride: dshHomeOverride,
+    );
+    final Set<String> selectedIds = available
+        .where((ConfigMigrationItem item) => options.includes(item.id))
+        .map((ConfigMigrationItem item) => item.id)
+        .toSet();
+    if (selectedIds.isEmpty && requireProfileDirectory) {
+      throw ConfigTransferException('未选择任何要导出的配置项。');
+    }
+
     final List<_ZipItem> items = <_ZipItem>[];
-
-    if (profileExists) {
-      for (final String file in _profileConfigFiles) {
-        final String source = p.join(profileDir, file);
-        if (File(source).existsSync()) {
-          items.add(_ZipItem(source, 'profile/$profile/$file', large: false));
-        }
-      }
-    }
-
-    final String nodeModulesDir = p.join(profileDir, 'node_modules');
-    final bool includesPlugins =
-        options.includePlugins && Directory(nodeModulesDir).existsSync();
-    if (includesPlugins) {
-      for (final String file in _enumerateFilesSafely(nodeModulesDir)) {
-        final String relative = _toPosix(p.relative(file, from: nodeModulesDir));
-        items.add(_ZipItem(
-          file,
-          'profile/$profile/node_modules/$relative',
-          large: true,
-        ));
-      }
-    } else if (options.includePlugins) {
-      warnings.add('未找到已安装插件目录（$nodeModulesDir），配置包仅包含配置文件。');
-    }
-
-    final String settingsPath = p.join(dshHome, 'settings.yaml');
-    if (File(settingsPath).existsSync()) {
-      items.add(_ZipItem(settingsPath, 'home/settings.yaml', large: false));
-    }
-
-    for (final String relative in _pluginConfigFiles) {
-      final String source = p.joinAll(p.posix.split(relative));
-      final String resolved = p.join(dshHome, source);
-      if (File(resolved).existsSync()) {
-        items.add(_ZipItem(resolved, 'plugin-configs/$relative', large: false));
-      }
-    }
-
-    final String storagesDir = p.join(dshHome, 'storages');
-    if (Directory(storagesDir).existsSync()) {
-      final List<FileSystemEntity> storageEntries =
-          Directory(storagesDir).listSync(followLinks: false);
-      for (final FileSystemEntity entity in storageEntries) {
-        if (entity is! File) {
-          continue;
-        }
-        final String name = p.basename(entity.path);
-        if (name.startsWith('cua_permissions_') && name.endsWith('.json')) {
-          items.add(_ZipItem(
-            entity.path,
-            'plugin-configs/storages/$name',
-            large: false,
-          ));
-        }
-      }
-    }
-
     final List<String> emptyDirectories = <String>[];
-    for (final String relativeDir in _pluginConfigDirectories) {
-      final String sourceDir = p.join(dshHome, relativeDir);
-      if (!Directory(sourceDir).existsSync()) {
+    final List<String> pluginPackages = <String>[];
+
+    for (final ConfigMigrationItem item in available) {
+      if (!selectedIds.contains(item.id)) {
         continue;
       }
-
-      bool any = false;
-      for (final String file in _enumerateFilesSafely(sourceDir)) {
-        any = true;
-        final String relative = _toPosix(p.relative(file, from: sourceDir));
-        items.add(_ZipItem(
-          file,
-          'plugin-configs/$relativeDir/$relative',
-          large: false,
-        ));
-      }
-      if (!any) {
-        emptyDirectories.add('plugin-configs/$relativeDir');
+      switch (item.group) {
+        case ConfigItemGroup.profile:
+          items.add(_ZipItem(
+            p.join(profileDir, item.label),
+            item.id,
+            large: false,
+          ));
+          break;
+        case ConfigItemGroup.homeSettings:
+          items.add(_ZipItem(
+            p.join(dshHome, 'settings.yaml'),
+            item.id,
+            large: false,
+          ));
+          break;
+        case ConfigItemGroup.pluginConfigs:
+          if (item.isDirectory) {
+            emptyDirectories.add(item.id);
+          } else {
+            items.add(_ZipItem(
+              p.joinAll(<String>[dshHome, ...p.posix.split(item.label)]),
+              item.id,
+              large: false,
+            ));
+          }
+          break;
+        case ConfigItemGroup.plugins:
+          if (pluginPackages.isEmpty) {
+            pluginPackages.addAll(_readPluginNames(profileDir));
+          }
+          break;
+        case ConfigItemGroup.controllerConfig:
+          break;
       }
     }
 
-    final bool includesController =
-        options.includeControllerConfig && File(configPath).existsSync();
-    if (options.includeControllerConfig && !includesController) {
-      warnings.add('未找到控制器配置文件：$configPath');
-    }
-
-    final List<_PluginManifestEntry> plugins =
-        profileExists ? _readPlugins(profileDir) : <_PluginManifestEntry>[];
-    final int fileCount = items.length + (includesController ? 1 : 0) + 2;
+    final bool includesPlugins = pluginPackages.isNotEmpty;
+    final bool includesController = selectedIds.contains('dsh-control.json') &&
+        File(configPath).existsSync();
+    final int fileCount = items.length +
+        (includesController ? 1 : 0) +
+        (includesPlugins ? 1 : 0) +
+        2;
     final String manifestJson = _buildManifest(
       profile: profile,
       dshVersion: _tryGetDshVersion(config),
       includesPlugins: includesPlugins,
       includesController: includesController,
       fileCount: fileCount,
-      plugins: plugins,
+      plugins: pluginPackages,
     );
 
     final String tempPath = '$fullZipPath.tmp-${_guid()}';
@@ -604,12 +897,26 @@ class ConfigTransfer {
       );
 
       int written = 0;
-      final int total = items.length + (includesController ? 1 : 0);
+      final int total = items.length +
+          (includesController ? 1 : 0) +
+          (includesPlugins ? 1 : 0);
       if (includesController) {
         await encoder.addFile(
           File(configPath),
           'dsh-control.json',
           DeflateLevel.defaultCompression,
+        );
+        written++;
+        _reportExportProgress(progress, written, total);
+      }
+      if (includesPlugins) {
+        final String pluginsJson =
+            const JsonEncoder.withIndent('  ').convert(<String, Object?>{
+          'plugins': pluginPackages,
+        });
+        encoder.addArchiveFile(
+          ArchiveFile.string('plugins.json', pluginsJson)
+            ..lastModTime = _nowSeconds(),
         );
         written++;
         _reportExportProgress(progress, written, total);
@@ -647,6 +954,7 @@ class ConfigTransfer {
         includesPlugins: includesPlugins,
         includesControllerConfig: includesController,
         profile: profile,
+        pluginPackages: pluginPackages,
         warnings: warnings,
       );
     } catch (_) {
@@ -681,15 +989,16 @@ class ConfigTransfer {
     sb.writeln('DSH 配置包（由 DSHControl 导出）');
     sb.writeln();
     sb.writeln('Profile：$profile');
-    sb.writeln('包含已安装插件文件（node_modules）：${includesPlugins ? "是" : "否"}');
+    sb.writeln('包含插件清单（plugins.json，仅 npm 包名）：${includesPlugins ? "是" : "否"}');
     sb.writeln('包含控制器配置（dsh-control.json）：${includesController ? "是" : "否"}');
     sb.writeln();
     sb.writeln('恢复方法：打开 DSHControl，点击“导入配置…”，选择本 zip 文件。');
     sb.writeln('导入前程序会备份当前配置；DSH 正在运行时，会先停止并在导入完成后重新启动。');
+    sb.writeln('导入时如选择了插件清单，会按 npm 包名自动安装插件（需要网络与可用的 DSH/Node.js 环境）。');
     sb.writeln();
     sb.writeln('包含内容：');
     sb.writeln('  profile/<profile>/         profile 配置（package.json、cordis*.yml、pnpm 配置与锁文件）');
-    sb.writeln('  profile/<profile>/node_modules/  已安装插件文件（仅当导出时勾选且存在）');
+    sb.writeln('  plugins.json               已安装插件的 npm 包名清单（仅当导出时勾选）');
     sb.writeln('  home/settings.yaml         全局设置');
     sb.writeln('  plugin-configs/            插件各自的配置文件（按 DSH_HOME 下的相对路径存放）');
     sb.writeln('  dsh-control.json           控制器配置（仅当导出时勾选）');
@@ -706,7 +1015,7 @@ class ConfigTransfer {
     required bool includesPlugins,
     required bool includesController,
     required int fileCount,
-    required List<_PluginManifestEntry> plugins,
+    required List<String> plugins,
   }) {
     final Map<String, Object?> manifest = <String, Object?>{
       'formatVersion': 1,
@@ -717,17 +1026,8 @@ class ConfigTransfer {
       'includesPlugins': includesPlugins,
       'includesControllerConfig': includesController,
       'fileCount': fileCount,
-      'pluginCount': plugins.where((_PluginManifestEntry e) => e.source == 'dependency').length,
-      'plugins': plugins
-          .map((_PluginManifestEntry e) => <String, Object?>{
-                'name': e.name,
-                if (e.specifier != null) 'specifier': e.specifier,
-                if (e.installedVersion != null)
-                  'installedVersion': e.installedVersion,
-                'enabledInProfile': e.enabledInProfile,
-                'source': e.source,
-              })
-          .toList(),
+      'pluginCount': plugins.length,
+      'plugins': plugins,
     };
     return const JsonEncoder.withIndent('  ').convert(manifest);
   }
@@ -765,6 +1065,7 @@ class ConfigTransfer {
     String? dshVersion;
     int? manifestPluginCount;
     int manifestFormat = 1;
+    final Set<String> manifestPlugins = <String>{};
 
     if (manifest != null) {
       if (manifest is! Map) {
@@ -818,11 +1119,24 @@ class ConfigTransfer {
       final Object? pluginCountElement = _tryGetProperty(root, 'pluginCount');
       if (pluginCountElement is int) {
         manifestPluginCount = pluginCountElement;
-      } else {
-        final Object? pluginArray = _tryGetProperty(root, 'plugins');
-        if (pluginArray is List) {
-          manifestPluginCount = pluginArray.length;
+      }
+      final Object? pluginArray = _tryGetProperty(root, 'plugins');
+      if (pluginArray is List) {
+        for (final Object? element in pluginArray) {
+          if (element is String && _isValidPackageName(element)) {
+            _addIgnoreCase(manifestPlugins, element.trim());
+          } else if (element is Map) {
+            final Map<String, dynamic> plugin = _stringKeyed(element);
+            final Object? name = _tryGetProperty(plugin, 'name');
+            final Object? source = _tryGetProperty(plugin, 'source');
+            if (name is String &&
+                _isValidPackageName(name) &&
+                !(source is String && source == 'builtin')) {
+              _addIgnoreCase(manifestPlugins, name.trim());
+            }
+          }
         }
+        manifestPluginCount ??= pluginArray.length;
       }
     }
 
@@ -895,9 +1209,15 @@ class ConfigTransfer {
     bool hasNodeModules = false;
     bool includesController = false;
     String? profilePackageJsonEntry;
+    final List<String> pluginListPackages = <String>[];
 
     for (final _NormalizedEntry item in normalizedEntries) {
       final String normalized = item.name;
+
+      if (_equalsIgnoreCase(normalized, 'plugins.json')) {
+        pluginListPackages.addAll(_readPluginList(item.entry));
+        continue;
+      }
 
       if (_equalsIgnoreCase(normalized, 'manifest.json') ||
           _equalsIgnoreCase(normalized, 'README.txt') ||
@@ -987,15 +1307,74 @@ class ConfigTransfer {
       }
     }
 
+    List<String> pluginPackages = pluginListPackages;
+    if (pluginPackages.isEmpty && !hasNodeModules && manifestPlugins.isNotEmpty) {
+      pluginPackages = List<String>.from(manifestPlugins);
+    }
+
     bool includesPlugins = manifestIncludesPlugins ?? hasNodeModules;
-    if (!includesPlugins && hasNodeModules) {
+    if (hasNodeModules || pluginPackages.isNotEmpty) {
       includesPlugins = true;
     }
 
-    int pluginCount = manifestPluginCount ?? 0;
+    int pluginCount = pluginPackages.isNotEmpty
+        ? pluginPackages.length
+        : (manifestPluginCount ?? 0);
     if (pluginCount == 0 && profilePackageJsonEntry != null) {
       pluginCount = _tryCountDependencies(archive, profilePackageJsonEntry);
     }
+
+    final Map<String, ConfigMigrationItem> itemMap =
+        <String, ConfigMigrationItem>{};
+    for (final _PlannedEntry entry in planned) {
+      final String id = _itemIdForEntry(profile, entry);
+      if (id == 'profile/$profile/node_modules') {
+        itemMap.putIfAbsent(
+          id,
+          () => ConfigMigrationItem(
+            id: id,
+            label: 'node_modules（旧格式插件文件）',
+            group: ConfigItemGroup.plugins,
+            detail: '旧版配置包内附带的已安装插件文件',
+            isDirectory: true,
+          ),
+        );
+        continue;
+      }
+      itemMap.putIfAbsent(
+        id,
+        () => ConfigMigrationItem(
+          id: id,
+          label: entry.relativePath,
+          group: _groupForKind(entry.kind),
+          size: entry.isDirectory ? 0 : entry.entry.size,
+          isDirectory: entry.isDirectory,
+        ),
+      );
+    }
+    if (pluginPackages.isNotEmpty) {
+      itemMap['plugins'] = ConfigMigrationItem(
+        id: 'plugins',
+        label: '插件（npm 包名）',
+        group: ConfigItemGroup.plugins,
+        detail: _pluginListDetail(pluginPackages),
+      );
+    }
+    if (includesController) {
+      itemMap['dsh-control.json'] = const ConfigMigrationItem(
+        id: 'dsh-control.json',
+        label: 'dsh-control.json',
+        group: ConfigItemGroup.controllerConfig,
+      );
+    }
+    final List<ConfigMigrationItem> items = itemMap.values.toList()
+      ..sort((ConfigMigrationItem a, ConfigMigrationItem b) {
+        final int byGroup = a.group.index.compareTo(b.group.index);
+        if (byGroup != 0) {
+          return byGroup;
+        }
+        return a.id.toLowerCase().compareTo(b.id.toLowerCase());
+      });
 
     final int fileCount = planned.where((_PlannedEntry e) => !e.isDirectory).length;
     return _ArchiveAnalysis(
@@ -1015,7 +1394,78 @@ class ConfigTransfer {
           : getDshHome(importedController, dshHomeOverride: dshHomeOverride),
       entries: planned,
       formatVersion: manifestFormat,
+      items: items,
+      pluginPackages: pluginPackages,
     );
+  }
+
+  static ConfigItemGroup _groupForKind(_EntryKind kind) {
+    switch (kind) {
+      case _EntryKind.profile:
+        return ConfigItemGroup.profile;
+      case _EntryKind.homeSettings:
+        return ConfigItemGroup.homeSettings;
+      case _EntryKind.pluginConfig:
+        return ConfigItemGroup.pluginConfigs;
+    }
+  }
+
+  static String _itemIdForEntry(String profile, _PlannedEntry entry) {
+    switch (entry.kind) {
+      case _EntryKind.profile:
+        if (_isTopLevelNodeModules(entry.relativePath)) {
+          return 'profile/$profile/node_modules';
+        }
+        return 'profile/$profile/${_toPosix(entry.relativePath)}';
+      case _EntryKind.homeSettings:
+        return 'home/settings.yaml';
+      case _EntryKind.pluginConfig:
+        return 'plugin-configs/${_toPosix(entry.relativePath)}';
+    }
+  }
+
+  static final RegExp _packageNamePattern =
+      RegExp(r'^(@[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*$');
+
+  static bool _isValidPackageName(String value) =>
+      _packageNamePattern.hasMatch(value.trim()) && !value.contains('..');
+
+  static List<String> _readPluginList(ArchiveFile entry) {
+    final Set<String> packages = <String>{};
+    try {
+      final Object? document =
+          jsonDecode(_stripJsonComments(_decodeText(entry.content)));
+      Object? list;
+      if (document is List) {
+        list = document;
+      } else if (document is Map) {
+        list = _tryGetProperty(_stringKeyed(document), 'plugins');
+      }
+      if (list is! List) {
+        throw const FormatException('缺少 plugins 数组');
+      }
+      for (final Object? element in list) {
+        String? name;
+        if (element is String) {
+          name = element;
+        } else if (element is Map) {
+          final Object? value = _tryGetProperty(_stringKeyed(element), 'name');
+          name = value is String ? value : null;
+        }
+        if (name == null || !_isValidPackageName(name)) {
+          throw FormatException('无效的插件包名：$element');
+        }
+        _addIgnoreCase(packages, name.trim());
+      }
+    } on ConfigTransferException {
+      rethrow;
+    } catch (ex) {
+      throw ConfigTransferException(
+        '配置包中的 plugins.json 无法解析：${_errorMessage(ex)}',
+        ex,
+      );
+    }
+    return packages.toList();
   }
 
   static _OpenedArchive _openArchive(String path) {
@@ -1643,6 +2093,8 @@ class _ArchiveAnalysis {
     required this.dshHome,
     required this.entries,
     required this.formatVersion,
+    required this.items,
+    required this.pluginPackages,
   });
 
   final String profile;
@@ -1659,6 +2111,8 @@ class _ArchiveAnalysis {
   final DshConfig? importedController;
   final String? dshHome;
   final List<_PlannedEntry> entries;
+  final List<ConfigMigrationItem> items;
+  final List<String> pluginPackages;
 
   ConfigImportPlan toPlan(String archivePath) => ConfigImportPlan(
         archivePath: archivePath,
@@ -1673,5 +2127,7 @@ class _ArchiveAnalysis {
         fileCount: fileCount,
         entryCount: entryCount,
         uncompressedBytes: uncompressedBytes,
+        items: items,
+        pluginPackages: pluginPackages,
       );
 }

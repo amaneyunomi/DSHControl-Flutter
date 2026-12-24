@@ -18,8 +18,9 @@ String formatSize(int bytes) {
 String buildImportSummary(
   ConfigImportPlan plan,
   String currentProfile,
-  String targetHome,
-) {
+  String targetHome, {
+  Set<String>? selectedItems,
+}) {
   final StringBuffer buffer = StringBuffer();
   void line(String text) {
     buffer.write(text);
@@ -37,11 +38,27 @@ String buildImportSummary(
   if (exportedAt != null && exportedAt.isNotEmpty) {
     line('导出时间：$exportedAt');
   }
+  final List<ConfigMigrationItem> selected = plan.items
+      .where(
+        (ConfigMigrationItem item) =>
+            selectedItems == null || selectedItems.contains(item.id),
+      )
+      .toList();
+  line('将导入 ${selected.length} / ${plan.items.length} 项配置：');
+  for (final ConfigItemGroup group in ConfigItemGroup.values) {
+    final List<ConfigMigrationItem> groupItems = selected
+        .where((ConfigMigrationItem item) => item.group == group)
+        .toList();
+    if (groupItems.isEmpty) {
+      continue;
+    }
+    line('  ${group.title}：${groupItems.map((i) => i.label).join("、")}');
+  }
   line('文件数：${plan.fileCount}（解压后约 ${formatSize(plan.uncompressedBytes)}）');
   line(
-    plan.includesPlugins
-        ? '包含插件文件（node_modules），清单中的依赖数：${plan.pluginCount}'
-        : '不含插件文件，清单中的依赖数：${plan.pluginCount}',
+    selected.any((i) => i.id == 'plugins')
+        ? '插件：${plan.pluginPackages.length} 个 npm 包（${plan.pluginPackages.join("、")}），导入时自动安装'
+        : '插件：不导入（配置包中记录 ${plan.pluginPackages.length} 个 npm 包）',
   );
   line(
     plan.includesControllerConfig
