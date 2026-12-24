@@ -55,7 +55,10 @@ class SingleInstance {
 
   /// Tries to become the primary instance. Returns false when another instance
   /// already owns the mutex (in that case [signalExistingInstance] is called).
-  static Future<SingleInstance> acquire() async {
+  static Future<SingleInstance> acquire({
+    String mutexName = SingleInstance.mutexName,
+    String activateEventName = SingleInstance.activateEventName,
+  }) async {
     final SingleInstance instance = SingleInstance._();
     // Resolve GetLastError before CreateMutexW: the lazy lookupFunction
     // resolution itself calls into kernel32 and resets the thread's last-error
@@ -67,7 +70,7 @@ class SingleInstance {
       if (instance._mutex != 0 && getLastError() == _errorAlreadyExists) {
         _closeHandle(instance._mutex);
         instance._mutex = 0;
-        await signalExistingInstance();
+        await signalExistingInstance(activateEventName: activateEventName);
         return instance;
       }
     } finally {
@@ -86,7 +89,9 @@ class SingleInstance {
   }
 
   /// Asks an already running instance to show its window.
-  static Future<void> signalExistingInstance() async {
+  static Future<void> signalExistingInstance({
+    String activateEventName = SingleInstance.activateEventName,
+  }) async {
     for (int attempt = 0; attempt < 10; attempt++) {
       final Pointer<Utf16> name = activateEventName.toNativeUtf16();
       int handle = 0;
