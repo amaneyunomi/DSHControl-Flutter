@@ -353,11 +353,14 @@ class _DshGhostButtonState extends State<DshGhostButton> {
     final Color foreground = enabled
         ? baseForeground
         : Color.lerp(baseForeground, p.card, 0.6)!;
-    final Color border = widget.danger
+    final Color baseBorder = widget.danger
         ? p.dangerBorder
         : widget.accent
         ? p.blueBorder
         : p.neutralBorder;
+    final Color border = enabled
+        ? baseBorder
+        : Color.lerp(baseBorder, p.card, 0.6)!;
     final Color baseBackground = widget.danger
         ? p.dangerBackground
         : p.neutralBackground;

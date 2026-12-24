@@ -249,4 +249,51 @@ void main() {
       DshPalette.light.logBackground,
     );
   });
+
+  testWidgets('DshGhostButton fades border when disabled in both palettes', (
+    WidgetTester tester,
+  ) async {
+    for (final (Brightness brightness, DshPalette palette)
+        in <(Brightness, DshPalette)>[
+          (Brightness.dark, DshPalette.dark),
+          (Brightness.light, DshPalette.light),
+        ]) {
+      for (final (String label, bool accent, bool danger, Color baseBorder)
+          in <(String, bool, bool, Color)>[
+            ('普通', false, false, palette.neutralBorder),
+            ('打开页面', true, false, palette.blueBorder),
+            ('退出', false, true, palette.dangerBorder),
+          ]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: DshTheme.themeData(brightness),
+            home: Scaffold(
+              body: DshGhostButton(
+                text: label,
+                accent: accent,
+                danger: danger,
+                enabled: false,
+                onTap: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final AnimatedContainer box = tester.widget<AnimatedContainer>(
+          find.descendant(
+            of: find.byType(DshGhostButton),
+            matching: find.byType(AnimatedContainer),
+          ),
+        );
+        final BoxDecoration decoration = box.decoration! as BoxDecoration;
+        final Border border = decoration.border! as Border;
+        expect(
+          border.top.color,
+          Color.lerp(baseBorder, palette.card, 0.6),
+          reason: '$label border in ${brightness.name}',
+        );
+      }
+    }
+  });
 }
