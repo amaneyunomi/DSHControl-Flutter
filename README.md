@@ -35,8 +35,8 @@ DSH 控制器是一个用 Flutter 编写的 Windows 桌面程序，用于管理�
 
 ### 托盘与后台
 
-- 关闭窗口时隐藏到系统托盘，DSH 继续运行。
-- 托盘菜单可控制 DSH 的启动、停止、重启，执行部署、配置迁移等操作，以及退出程序。
+- 关闭窗口时隐藏到系统托盘，DSH 继续运行；双击托盘图标恢复主窗口。
+- 右键托盘菜单可控制 DSH 的开启、关闭、重启，切换开机自启，打开或更改工作目录，执行一键部署、安装插件市场、配置迁移，以及退出程序。
 - 单实例运行，重复启动会唤醒已运行的实例。
 - 退出时结束托管的 DSH 进程树。
 
@@ -60,7 +60,7 @@ release 产物位于 `build\windows\x64\runner\Release\dsh_control_flutter.exe`�
 
 1. 运行 `dsh_control_flutter.exe`。首次启动会在程序同目录生成 `dsh-control.json`。
 2. 如果本机尚未安装 DSH，先进入“DSH管理”页面。
-3. 回到“控制台”点击启动，就绪后点击“打开页面”在浏览器中访问 Web UI。
+3. 回到“控制台”点击“开启 DSH”，就绪后点击“打开页面”在浏览器中访问 Web UI。
 
 命令行参数：
 
@@ -86,7 +86,8 @@ release 产物位于 `build\windows\x64\runner\Release\dsh_control_flutter.exe`�
 
 - 导出和导入时可按项勾选配置（Profile 配置文件、插件清单、全局设置、插件配置、控制器配置）；不包含会话、附件和 `.env`、`.credentials.yaml` 等密钥文件。
 - 导出插件时只输出已安装插件的 npm 包名（`plugins.json`），不打包 `node_modules`；导入时勾选插件会按 npm 包名自动调用 DSH 安装插件（需要网络连接与可用的 DSH/Node.js 环境）。
-- 导入前会自动停止 DSH 并备份当前配置；单个插件安装失败不会中断其余配置的导入，失败详情见运行日志。
+- 导入确认摘要会按实际勾选项提示是否更新控制器配置（未勾选 `dsh-control.json` 时保留本机当前配置）。
+- 导入前会自动停止 DSH 并备份当前配置；单个插件安装失败不会中断其余配置的导入，完成后会弹出警告并列出失败包名，详情见运行日志。
 
 ## 环境变量
 
@@ -102,6 +103,7 @@ release 产物位于 `build\windows\x64\runner\Release\dsh_control_flutter.exe`�
 | 控制器配置 | 程序同目录 `dsh-control.json` |
 | 界面设置 | `%LOCALAPPDATA%\DshControl\ui-settings.json` |
 | 运行日志 | `%LOCALAPPDATA%\DshControl\logs\dsh-control-yyyyMMdd.log` |
+| 配置备份 | `%LOCALAPPDATA%\DshControl\backups\pre-import-yyyyMMdd-HHmmss.zip` |
 | 崩溃日志 | 程序同目录 `dsh-control-crash.log` |
 
 ## 开发
@@ -114,6 +116,12 @@ flutter test
 flutter build windows --release
 ```
 
+开发注意事项：
+
+- 当前测试套件共 72 个用例（包含仅 Windows 运行的 `SingleInstance` 双进程激活集成测试）。
+- 中文窗口标题在原生层 `windows/runner/main.cpp` 中设置，并由 `windows/runner/CMakeLists.txt` 启用 `/utf-8` 编译；请勿改用 `windowManager.setTitle`（非 GBK 代码页下会出现 ANSI 乱码）。
+- 详细的踩坑记录、架构对照与 Hyper-V 虚拟机端到端测试流程见 [HANDOVER.md](HANDOVER.md)。
+
 目录结构：
 
 ```
@@ -122,6 +130,7 @@ lib/
   models/         控制器配置与界面设置
   services/       DSH 进程控制、部署、配置导入导出、启动计划、开机自启等
   ui/             界面、主题、托盘、对话框
-test/             单元测试与界面测试
+test/             单元测试、界面测试与 Windows 集成测试
+tool/rdp/         Hyper-V 虚拟机 RDP 自动化部署与测试脚本
 windows/          Windows 平台工程
 ```
