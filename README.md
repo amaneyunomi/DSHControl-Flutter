@@ -11,10 +11,10 @@ DSH 控制器是一个用 Flutter 编写的 Windows 桌面程序，用于管理�
 - 启动、停止、重启 DSH。
 - 显示当前状态、进程 ID、服务地址和工作目录。
 - 如果配置地址上已有外部启动的 DSH，程序只监控状态，不接管该进程。
-- 日志区实时显示输出。
 
-### 一键部署
+### DSH管理
 
+- 更改 DSH 的默认工作目录（新会话的默认工作区），或在资源管理器中打开当前工作目录。
 - 在托管目录（默认 `%LOCALAPPDATA%\DshControl\runtime`）准备 Node.js、pnpm 和 `@deepseek-ai/dsh`。
 - 可选择同时安装 DSH 插件市场 `dshmarket`。
 - 完成后自动把 Node 路径和 DSH 脚本路径写回 `dsh-control.json`。
@@ -29,7 +29,7 @@ DSH 控制器是一个用 Flutter 编写的 Windows 桌面程序，用于管理�
 - 外观：深色、浅色、跟随系统，切换时整窗颜色渐变。
 - 开机自启：登录 Windows 时自动启动本程序并启动 DSH。
 - 路径：查看配置文件位置，打开工作目录。
-- 配置迁移：导出、导入 `.zip` 配置包。
+- 配置迁移：导出、导入 `.zip` 配置包，可按项勾选需要导出或导入的配置。
 - 窗口：隐藏到托盘，退出并关闭 DSH。
 
 ### 托盘与后台
@@ -43,7 +43,7 @@ DSH 控制器是一个用 Flutter 编写的 Windows 桌面程序，用于管理�
 
 - Windows 10 或 Windows 11（x64）
 - Flutter SDK（Dart `^3.13.5`）
-- 运行 DSH 需要 Node.js；如果本机没有合适版本，可以使用“一键部署”自动安装
+- 运行 DSH 需要 Node.js；如果本机没有合适版本，可以在“DSH管理”中一键部署自动安装
 
 ## 构建
 
@@ -58,7 +58,7 @@ release 产物位于 `build\windows\x64\runner\Release\dsh_control_flutter.exe`�
 ## 使用
 
 1. 运行 `dsh_control_flutter.exe`。首次启动会在程序同目录生成 `dsh-control.json`。
-2. 如果本机尚未安装 DSH，先进入“一键部署”页面。
+2. 如果本机尚未安装 DSH，先进入“DSH管理”页面。
 3. 回到“控制台”点击启动，就绪后点击“打开页面”在浏览器中访问 Web UI。
 
 命令行参数：
@@ -83,8 +83,9 @@ release 产物位于 `build\windows\x64\runner\Release\dsh_control_flutter.exe`�
 
 配置包说明：
 
-- 导出内容只包含配置文件，以及可选的已安装插件文件（`node_modules`），不包含会话、附件和 `.env`、`.credentials.yaml` 等密钥文件。
-- 导入前会自动停止 DSH 并备份当前配置。
+- 导出和导入时可按项勾选配置（Profile 配置文件、插件清单、全局设置、插件配置、控制器配置）；不包含会话、附件和 `.env`、`.credentials.yaml` 等密钥文件。
+- 导出插件时只输出已安装插件的 npm 包名（`plugins.json`），不打包 `node_modules`；导入时勾选插件会按 npm 包名自动调用 DSH 安装插件（需要网络连接与可用的 DSH/Node.js 环境）。
+- 导入前会自动停止 DSH 并备份当前配置；单个插件安装失败不会中断其余配置的导入，失败详情见运行日志。
 
 ## 环境变量
 
