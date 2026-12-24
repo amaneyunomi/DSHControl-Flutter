@@ -505,7 +505,15 @@ class _OptionDialogFrame extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  ...children,
+                  Flexible(
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: children,
+                      ),
+                    ),
+                  ),
                   const SizedBox(height: 8),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.end,
