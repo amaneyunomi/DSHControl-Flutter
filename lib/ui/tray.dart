@@ -144,9 +144,12 @@ class TrayHost {
     await trayManager.setContextMenu(menu);
     _currentState = DshState.stopped;
 
-    // The legacy layer drops double clicks, so listen on the native tray icon.
+    // The legacy layer drops double clicks and only enables the automatic
+    // context-menu trigger on Linux (native default is `none`), so configure
+    // both on the native tray icon.
     final native.TrayIcon? icon = trayManager.trayIcon;
     if (icon != null) {
+      icon.setContextMenuTrigger(native.ContextMenuTrigger.rightClicked);
       _doubleClickListener = icon.addListener((native.TrayIconEvent event) {
         if (event is native.TrayIconDoubleClickedEvent) {
           onDoubleClick();
