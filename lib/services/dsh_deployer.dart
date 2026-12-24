@@ -544,11 +544,25 @@ class DshDeployer {
         installed.add(name);
         progress?.call('插件 $name 安装完成。');
       } catch (error) {
-        failures[name] = error.toString();
-        progress?.call('插件 $name 安装失败：$error');
+        final String message = _formatPluginError(error);
+        failures[name] = message;
+        progress?.call('插件 $name 安装失败：$message');
       }
     }
     return PluginInstallOutcome(installed: installed, failures: failures);
+  }
+
+  static String _formatPluginError(Object error) {
+    if (error is StateError) {
+      return error.message;
+    }
+    if (error is FileSystemException) {
+      return error.message;
+    }
+    if (error is FormatException) {
+      return error.message;
+    }
+    return error.toString();
   }
 
   // ---------------------------------------------------------------------

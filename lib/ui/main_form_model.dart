@@ -647,6 +647,11 @@ class MainFormModel extends ChangeNotifier {
           '已按 npm 包名安装插件：${result.installedPlugins.join("、")}',
         );
       }
+      final Set<String> loggedPluginFailures = <String>{
+        for (final MapEntry<String, String> failure
+            in result.pluginInstallErrors.entries)
+          '插件 ${failure.key} 安装失败：${failure.value}',
+      };
       for (final MapEntry<String, String> failure
           in result.pluginInstallErrors.entries) {
         uiLog(
@@ -661,16 +666,19 @@ class MainFormModel extends ChangeNotifier {
         uiLog(LogLevel.app, '导入前备份：${result.backupPath}');
       }
       for (final String warning in result.warnings) {
-        uiLog(LogLevel.warning, warning);
+        if (!loggedPluginFailures.contains(warning)) {
+          uiLog(LogLevel.warning, warning);
+        }
       }
 
       final String completionMessage =
           '配置导入完成：已恢复 ${result.filesRestored} 个文件，'
           'profile “${result.profile}”。'
           '${result.installedPlugins.isNotEmpty ? "\n已安装插件：${result.installedPlugins.join("、")}" : ""}'
-          '${result.pluginInstallErrors.isNotEmpty ? "\n${result.pluginInstallErrors.length} 个插件未能安装，详情见运行日志。" : ""}'
+          '${result.pluginInstallErrors.isNotEmpty ? "\n${result.pluginInstallErrors.length} 个插件未能安装（${result.pluginInstallErrors.keys.join("、")}），详情见运行日志。" : ""}'
           '${result.backupPath != null ? "\n\n导入前备份：${result.backupPath}" : ""}';
 
+      final bool hasPluginErrors = result.pluginInstallErrors.isNotEmpty;
       bool restart = false;
       if (stoppedByUs) {
         restart =
@@ -678,14 +686,18 @@ class MainFormModel extends ChangeNotifier {
               text: '$completionMessage\n\n是否立即启动 DSH？',
               caption: '导入完成',
               buttons: NativeMessageBoxButtons.yesNo,
-              icon: NativeMessageBoxIcon.question,
+              icon: hasPluginErrors
+                  ? NativeMessageBoxIcon.warning
+                  : NativeMessageBoxIcon.question,
             ) ==
             NativeMessageBoxResult.yes;
       } else {
         NativeDialogs.showMessageBox(
           text: completionMessage,
           caption: '导入完成',
-          icon: NativeMessageBoxIcon.information,
+          icon: hasPluginErrors
+              ? NativeMessageBoxIcon.warning
+              : NativeMessageBoxIcon.information,
         );
       }
 
