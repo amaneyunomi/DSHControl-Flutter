@@ -78,9 +78,9 @@ List<String> _sidebarLabels(WidgetTester tester) => tester
     .toList();
 
 void main() {
-  testWidgets('dashboard shows the two action cards and no moved control', (
-    WidgetTester tester,
-  ) async {
+  testWidgets(
+    'dashboard pins controls to the top and removes bottom action cards',
+    (WidgetTester tester) async {
     // MainForm's initial client size; the default test surface is smaller.
     _useSurface(tester, const Size(1080, 720));
 
@@ -124,16 +124,35 @@ void main() {
     expect(find.text('未开启'), findsOneWidget);
     expect(find.text('同时自启本程序'), findsOneWidget);
 
-    // Every action that stayed on the dashboard.
-    expect(find.text('工作目录'), findsOneWidget);
-    expect(find.text('服务'), findsOneWidget);
-    expect(find.text('在资源管理器中打开'), findsOneWidget);
-    expect(find.text('开启 DSH'), findsOneWidget);
+    // Bottom action cards were removed from the dashboard.
+    expect(find.text('工作目录'), findsNothing);
+    expect(find.text('服务'), findsNothing);
+    expect(find.text('在资源管理器中打开'), findsNothing);
+    expect(find.text('隐藏到托盘'), findsNothing);
+    expect(find.text('退出并关闭 DSH'), findsNothing);
+
+    // Service controls stay unified on the top-right of the header card.
+    final Finder startButton = find.widgetWithText(DshPrimaryButton, '开启 DSH');
+    final Finder restartButton = find.widgetWithText(DshGhostButton, '重启 DSH');
+    final Finder openPageButton = find.widgetWithText(DshGhostButton, '打开页面');
+    expect(startButton, findsOneWidget);
     expect(find.text('关闭 DSH'), findsNothing);
-    expect(find.text('重启 DSH'), findsOneWidget);
-    expect(find.text('打开页面'), findsOneWidget);
-    expect(find.text('隐藏到托盘'), findsOneWidget);
-    expect(find.text('退出并关闭 DSH'), findsOneWidget);
+    expect(restartButton, findsOneWidget);
+    expect(openPageButton, findsOneWidget);
+
+    // Dashboard does not scroll and keeps the controls aligned in the top-right.
+    expect(find.byType(SingleChildScrollView), findsNothing);
+    final Offset startTopLeft = tester.getTopLeft(startButton);
+    final Offset startCenter = tester.getCenter(startButton);
+    final Offset restartCenter = tester.getCenter(restartButton);
+    final Offset openPageCenter = tester.getCenter(openPageButton);
+    final double addressLeft = tester.getTopLeft(find.text('服务地址：')).dx;
+    expect(startTopLeft.dy, lessThan(100));
+    expect(restartCenter.dy, closeTo(startCenter.dy, 2.0));
+    expect(openPageCenter.dy, closeTo(startCenter.dy, 2.0));
+    expect(startCenter.dx, greaterThan(addressLeft));
+    expect(restartCenter.dx, greaterThan(startCenter.dx));
+    expect(openPageCenter.dx, greaterThan(restartCenter.dx));
 
     // Moved controls are gone from the dashboard.
     expect(find.text('开机时自动启动 DSH（同时自启本程序）'), findsNothing);

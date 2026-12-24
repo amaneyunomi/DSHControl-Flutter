@@ -306,8 +306,10 @@ class _Sidebar extends StatelessWidget {
   }
 }
 
-/// 控制台: the header card, the stat tiles and the action cards. Logs live on
-/// the dedicated 运行日志 page only.
+/// 控制台: the header card (with the unified service control buttons at the top
+/// right) and the stat tiles, pinned to the top without scrolling. Logs live on
+/// the dedicated 运行日志 page; working directory and window actions live on
+/// their respective pages.
 class _DashboardPage extends StatelessWidget {
   const _DashboardPage({required this.model});
 
@@ -315,7 +317,7 @@ class _DashboardPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
+    return Padding(
       padding: const EdgeInsets.all(DshTheme.pagePadding),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -323,8 +325,6 @@ class _DashboardPage extends StatelessWidget {
           _HeaderCard(model: model),
           const SizedBox(height: DshTheme.gap),
           _StatRow(model: model),
-          const SizedBox(height: DshTheme.gap),
-          _ActionsGrid(model: model),
         ],
       ),
     );
@@ -332,7 +332,8 @@ class _DashboardPage extends StatelessWidget {
 }
 
 /// The header card: pills and title, the big service address and the meta line
-/// on the left, the primary start/stop button on the right.
+/// on the left, the unified DSH service control buttons (start/stop, restart,
+/// open page) on the right.
 class _HeaderCard extends StatelessWidget {
   const _HeaderCard({required this.model});
 
@@ -422,13 +423,34 @@ class _HeaderCard extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 20),
-          DshPrimaryButton(
-            text: stopped ? '开启 DSH' : '关闭 DSH',
-            icon: stopped ? Icons.play_arrow_rounded : Icons.stop_rounded,
-            enabled: stopped ? model.canStart : model.canStop,
-            onTap: stopped
-                ? () => unawaited(model.startDsh())
-                : () => unawaited(model.stopDsh()),
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            alignment: WrapAlignment.end,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              DshPrimaryButton(
+                text: stopped ? '开启 DSH' : '关闭 DSH',
+                icon: stopped ? Icons.play_arrow_rounded : Icons.stop_rounded,
+                enabled: stopped ? model.canStart : model.canStop,
+                onTap: stopped
+                    ? () => unawaited(model.startDsh())
+                    : () => unawaited(model.stopDsh()),
+              ),
+              DshGhostButton(
+                text: '重启 DSH',
+                icon: Icons.refresh_rounded,
+                enabled: model.canRestart,
+                onTap: () => unawaited(model.restartDsh()),
+              ),
+              DshGhostButton(
+                text: '打开页面',
+                icon: Icons.public_rounded,
+                accent: true,
+                enabled: model.canOpenPage,
+                onTap: model.openDshPage,
+              ),
+            ],
           ),
         ],
       ),
@@ -494,100 +516,6 @@ class _StatRow extends StatelessWidget {
             if (i > 0) const SizedBox(width: 14),
             Expanded(child: tiles[i]),
           ],
-        ],
-      ),
-    );
-  }
-}
-
-/// The two action cards below the tiles: 工作目录 and 服务, one row of two equal
-/// columns. 配置迁移 moved to 设置, 更改工作目录 moved to DSH管理.
-class _ActionsGrid extends StatelessWidget {
-  const _ActionsGrid({required this.model});
-
-  final MainFormModel model;
-
-  @override
-  Widget build(BuildContext context) {
-    return IntrinsicHeight(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Expanded(
-            child: _GroupCard(
-              caption: '工作目录',
-              children: <Widget>[
-                DshGhostButton(
-                  text: '在资源管理器中打开',
-                  icon: Icons.open_in_new_rounded,
-                  accent: true,
-                  enabled: model.canOpenWorkingDirectory,
-                  onTap: model.openWorkingDirectory,
-                  tooltip: '在 Windows 资源管理器中打开当前工作目录：\n'
-                      '${model.workingDirectoryText}',
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: DshTheme.gap),
-          Expanded(
-            child: _GroupCard(
-              caption: '服务',
-              children: <Widget>[
-                DshGhostButton(
-                  text: '重启 DSH',
-                  icon: Icons.refresh_rounded,
-                  enabled: model.canRestart,
-                  onTap: () => unawaited(model.restartDsh()),
-                ),
-                DshGhostButton(
-                  text: '打开页面',
-                  icon: Icons.public_rounded,
-                  accent: true,
-                  enabled: model.canOpenPage,
-                  onTap: model.openDshPage,
-                ),
-                DshGhostButton(
-                  text: '隐藏到托盘',
-                  icon: Icons.visibility_off_outlined,
-                  enabled: model.canHide,
-                  onTap: () => unawaited(model.hideToTray()),
-                  tooltip: '关闭窗口或点击此按钮时，程序会留在系统托盘。',
-                ),
-                DshGhostButton(
-                  text: '退出并关闭 DSH',
-                  icon: Icons.exit_to_app_rounded,
-                  danger: true,
-                  enabled: model.canExit,
-                  onTap: () => unawaited(model.exitApp()),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// One action group: a caption above its buttons, inside its own card.
-class _GroupCard extends StatelessWidget {
-  const _GroupCard({required this.caption, required this.children});
-
-  final String caption;
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) {
-    final DshPalette p = DshTheme.paletteOf(context);
-    return DshCard(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(caption, style: DshTheme.caption(p)),
-          const SizedBox(height: 10),
-          Wrap(spacing: 10, runSpacing: 10, children: children),
         ],
       ),
     );
