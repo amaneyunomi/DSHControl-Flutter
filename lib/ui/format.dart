@@ -60,15 +60,20 @@ String buildImportSummary(
         ? '插件：${plan.pluginPackages.length} 个 npm 包（${plan.pluginPackages.join("、")}），导入时自动安装'
         : '插件：不导入（配置包中记录 ${plan.pluginPackages.length} 个 npm 包）',
   );
+  final bool controllerSelected =
+      plan.includesControllerConfig &&
+      selected.any((i) => i.id == 'dsh-control.json');
   line(
-    plan.includesControllerConfig
+    controllerSelected
         ? '包含控制器配置（dsh-control.json），导入后会更新本程序的启动配置。'
+        : plan.includesControllerConfig
+        ? '未勾选控制器配置，将保留本程序当前的启动配置。'
         : '不含控制器配置，将保留本程序当前的启动配置。',
   );
   if (plan.layout == 'legacy-profile') {
     line('检测到旧格式配置包（profile 文件位于压缩包根目录），将按兼容模式导入。');
   }
-  if (!plan.includesControllerConfig &&
+  if (!controllerSelected &&
       plan.profile.toLowerCase() != currentProfile.toLowerCase()) {
     line(
       '注意：配置包的 profile 为 “${plan.profile}”，当前控制器使用的是 “$currentProfile”，'

@@ -1,5 +1,6 @@
 import 'package:dsh_control_flutter/services/config_transfer.dart';
 import 'package:dsh_control_flutter/ui/dialogs.dart';
+import 'package:dsh_control_flutter/ui/format.dart';
 import 'package:dsh_control_flutter/ui/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -128,5 +129,54 @@ void main() {
       <String>{'profile/web/package.json', 'home/settings.yaml'},
     );
     expect(result!.includes('plugins'), isFalse);
+  });
+
+  test('buildImportSummary reflects whether controller config is selected', () {
+    final List<ConfigMigrationItem> withController = <ConfigMigrationItem>[
+      ...items,
+      const ConfigMigrationItem(
+        id: 'dsh-control.json',
+        label: 'dsh-control.json',
+        group: ConfigItemGroup.controllerConfig,
+      ),
+    ];
+    final ConfigImportPlan plan = ConfigImportPlan(
+      archivePath: r'C:\tmp\config.zip',
+      profile: 'web',
+      includesPlugins: true,
+      includesControllerConfig: true,
+      layout: 'config',
+      dshHome: r'C:\home',
+      exportedAt: null,
+      dshVersion: null,
+      pluginCount: 1,
+      fileCount: 4,
+      entryCount: 4,
+      uncompressedBytes: 200,
+      items: withController,
+      pluginPackages: const <String>['@test/plugin'],
+    );
+
+    final String unchecked = buildImportSummary(
+      plan,
+      'other-profile',
+      r'C:\home',
+      selectedItems: const <String>{'profile/web/package.json'},
+    );
+    expect(unchecked, contains('未勾选控制器配置，将保留本程序当前的启动配置。'));
+    expect(unchecked, isNot(contains('包含控制器配置（dsh-control.json）')));
+    expect(unchecked, contains('注意：配置包的 profile 为 “web”'));
+
+    final String checked = buildImportSummary(
+      plan,
+      'other-profile',
+      r'C:\home',
+      selectedItems: const <String>{
+        'profile/web/package.json',
+        'dsh-control.json',
+      },
+    );
+    expect(checked, contains('包含控制器配置（dsh-control.json），导入后会更新本程序的启动配置。'));
+    expect(checked, isNot(contains('注意：配置包的 profile 为')));
   });
 }
